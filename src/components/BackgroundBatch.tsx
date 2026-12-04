@@ -12,26 +12,37 @@ import {
   Download, 
   Trash2,
   FolderSync,
-  AlertCircle
+  AlertCircle,
+  Copy,
+  History,
+  RefreshCw,
+  ArrowRight
 } from 'lucide-react';
 import { BatchQueueItem, StoryFolder } from '../types';
+import { downloadTextFile } from '../utils/storyActions';
 
 interface BackgroundBatchProps {
   activeStory: StoryFolder;
   onUpdateStory: (updatedStory: StoryFolder) => void;
+  queue: BatchQueueItem[];
+  setQueue: React.Dispatch<React.SetStateAction<BatchQueueItem[]>>;
+  onOpenHistory?: () => void;
+  onNavigateToScanAudit?: (source: string, output: string) => void;
   customApiKey?: string;
 }
 
 export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
   activeStory,
   onUpdateStory,
+  queue,
+  setQueue,
+  onOpenHistory,
+  onNavigateToScanAudit,
   customApiKey,
 }) => {
-  // Batch queue
-  const [queue, setQueue] = useState<BatchQueueItem[]>([]);
-
   const [isProcessingBatch, setIsProcessingBatch] = useState(false);
   const [newDiscoveredCount, setNewDiscoveredCount] = useState(0);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // New chapter input modal state
   const [isAddingChapter, setIsAddingChapter] = useState(false);
@@ -62,25 +73,25 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
     setIsAddingChapter(false);
   };
 
-  const handleRunBatch = async () => {
-    if (isProcessingBatch) return;
+  const runBatchItems = async (itemsSnapshot: BatchQueueItem[], forceAll = false) => {
+    if (isProcessingBatch || itemsSnapshot.length === 0) return;
     setIsProcessingBatch(true);
     let totalAutoDiscovered = 0;
 
     let updatedStory = { ...activeStory };
 
-    for (let i = 0; i < queue.length; i++) {
-      const item = queue[i];
-      if (item.status === 'completed') continue;
+    for (let i = 0; i < itemsSnapshot.length; i++) {
+      const item = itemsSnapshot[i];
+      if (!forceAll && item.status === 'completed') continue;
 
       // Mark processing
-      setQueue(prev => prev.map((q, idx) => idx === i ? { ...q, status: 'processing', progress: 15 } : q));
+      setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'processing', progress: 15 } : q));
 
       try {
         // Animate progress smoothly
         const interval = setInterval(() => {
-          setQueue(prev => prev.map((q, idx) => {
-            if (idx === i && q.progress < 85) {
+          setQueue(prev => prev.map(q => {
+            if (q.id === item.id && q.progress < 85) {
               return { ...q, progress: q.progress + 15 };
             }
             return q;
@@ -136,10 +147,13 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
           }
         }
 
-        // Also save chapter into story's history
-        updatedStory.history = updatedStory.history || [...(activeStory.history || (activeStory as any).savedChapters || [])];
-        updatedStory.history.unshift({
-          id: `batch-ch-${Date.now()}-${item.chapterNumber}`,
+        // Save or update chapter in story's history
+        const existingHistory = [...(updatedStory.history || (activeStory as any).savedChapters || [])];
+        const matchIdx = existingHistory.findIndex(
+          h => h.title === item.chapterTitle && h.sourceText === item.sourceText
+        );
+        const chapterRecord = {
+          id: matchIdx >= 0 ? existingHistory[matchIdx].id : `batch-ch-${Date.now()}-${item.chapterNumber}`,
           chapterNumber: item.chapterNumber,
           title: item.chapterTitle,
           sourceText: item.sourceText,
@@ -150,10 +164,16 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
           language: item.language,
           changesSummary: data.changesSummary || `Batch localized with Master Novelist engine.`,
           auditIssuesCount: data.auditIssues?.length || 0,
-        });
+        };
+        if (matchIdx >= 0) {
+          existingHistory[matchIdx] = chapterRecord;
+        } else {
+          existingHistory.unshift(chapterRecord);
+        }
+        updatedStory.history = existingHistory;
 
         // Set completed
-        setQueue(prev => prev.map((q, idx) => idx === i ? {
+        setQueue(prev => prev.map(q => q.id === item.id ? {
           ...q,
           status: 'completed',
           progress: 100,
@@ -163,7 +183,7 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
         } : q));
 
       } catch (err: any) {
-        setQueue(prev => prev.map((q, idx) => idx === i ? { ...q, status: 'error', progress: 100, error: err.message } : q));
+        setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'error', progress: 100, error: err.message } : q));
       }
     }
 
@@ -172,6 +192,10 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
     setNewDiscoveredCount(totalAutoDiscovered);
     setIsProcessingBatch(false);
   };
+
+  const handleRunBatch = () => runBatchItems(queue, false);
+  const handleRewriteAllBatch = () => runBatchItems(queue, true);
+  const handleRewriteSingleItem = (item: BatchQueueItem) => runBatchItems([item], true);
 
   const completedCount = queue.filter(q => q.status === 'completed').length;
 
@@ -195,13 +219,26 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <button
             onClick={() => setIsAddingChapter(true)}
             className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs flex items-center gap-1.5 transition-colors"
           >
             <Plus className="w-4 h-4" /> Add Chapter
           </button>
+
+          {queue.length > 0 && completedCount > 0 && (
+            <button
+              type="button"
+              onClick={handleRewriteAllBatch}
+              disabled={isProcessingBatch}
+              className="px-4 py-2 rounded-xl bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/60 font-bold text-xs flex items-center gap-1.5 transition-all disabled:opacity-40"
+              title="Rewrite all chapters in queue and save back to Saved Chapters"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isProcessingBatch ? 'animate-spin' : ''}`} />
+              <span>Rewrite All ({queue.length})</span>
+            </button>
+          )}
 
           <button
             onClick={handleRunBatch}
@@ -372,9 +409,110 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
                   )}
                   <span>{item.progress}%</span>
                 </div>
+
+                {/* Output Action Bar: Copy, Export, History, Rewrite */}
+                {isDone && item.localizedText && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-3 pt-2.5 border-t border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard.writeText(item.localizedText || '');
+                        setCopiedId(item.id);
+                        setTimeout(() => setCopiedId(null), 2000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                    >
+                      {copiedId === item.id ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                      <span>{copiedId === item.id ? 'Copied' : 'Copy'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => downloadTextFile(`${item.chapterTitle}.txt`, item.localizedText || '')}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                    >
+                      <Download className="w-3 h-3 text-cyan-400" />
+                      <span>Export</span>
+                    </button>
+
+                    {onOpenHistory && (
+                      <button
+                        type="button"
+                        onClick={onOpenHistory}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                      >
+                        <History className="w-3 h-3 text-cyan-400" />
+                        <span>History</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => handleRewriteSingleItem(item)}
+                      disabled={isProcessingBatch}
+                      className="px-2.5 py-1 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-40"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>Rewrite</span>
+                    </button>
+                  </div>
+                )}
               </div>
             );
           }))}
+        </div>
+
+        {/* Bottom Batch Action Bar */}
+        <div className="pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsAddingChapter(true)}
+              className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Chapter</span>
+            </button>
+
+            {onOpenHistory && (
+              <button
+                type="button"
+                onClick={onOpenHistory}
+                className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+              >
+                <History className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Saved History</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 ml-auto">
+            {queue.length > 0 && (
+              <button
+                type="button"
+                onClick={handleRewriteAllBatch}
+                disabled={isProcessingBatch}
+                className="px-3.5 py-2 rounded-xl bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/60 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isProcessingBatch ? 'animate-spin' : ''}`} />
+                <span>Rewrite All</span>
+              </button>
+            )}
+
+            {onNavigateToScanAudit && (
+              <button
+                type="button"
+                onClick={() => {
+                  const lastDone = [...queue].reverse().find(q => q.status === 'completed' && q.localizedText) || queue[0];
+                  onNavigateToScanAudit(lastDone?.sourceText || '', lastDone?.localizedText || '');
+                }}
+                className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
+              >
+                <span>Next: Scan &amp; Audit</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
