@@ -470,7 +470,9 @@ app.post("/api/suggest-entity", async (req, res) => {
 Entry Type: ${entryType} (Category: ${category})
 Original Term/Name: "${original.trim()}"
 
-Provide an evocative, natural Hindi + English/Romanized localized replacement (e.g. "\u0930\u0941\u0926\u094D\u0930 (Rudra)" for a protagonist or "\u0938\u094D\u0935\u0930\u094D\u0923 \u091A\u0915\u094D\u0930 (Swarna Chakra)" for a power term) and a brief 1-sentence usage/voice note.
+Provide:
+1. "suggested": ONLY the concise localized replacement name or term (strictly 1 to 5 words max, e.g. "\u0930\u0941\u0926\u094D\u0930 (Rudra)" or "\u0928\u093E\u0917 \u0935\u0902\u0936 (Naag Vansh)" or "\u0938\u094D\u0935\u0930\u094D\u0923 \u091A\u0915\u094D\u0930 (Swarna Chakra)"). Do NOT include explanations, alternatives, or sentences in "suggested".
+2. "notes": A brief 1-sentence usage/voice note.
 Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
     try {
       const callModel = async (modelName) => ai.models.generateContent({

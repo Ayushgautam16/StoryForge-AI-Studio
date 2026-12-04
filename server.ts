@@ -553,7 +553,9 @@ app.post('/api/suggest-entity', async (req: Request, res: Response) => {
 Entry Type: ${entryType} (Category: ${category})
 Original Term/Name: "${original.trim()}"
 
-Provide an evocative, natural Hindi + English/Romanized localized replacement (e.g. "रुद्र (Rudra)" for a protagonist or "स्वर्ण चक्र (Swarna Chakra)" for a power term) and a brief 1-sentence usage/voice note.
+Provide:
+1. "suggested": ONLY the concise localized replacement name or term (strictly 1 to 5 words max, e.g. "रुद्र (Rudra)" or "नाग वंश (Naag Vansh)" or "स्वर्ण चक्र (Swarna Chakra)"). Do NOT include explanations, alternatives, or sentences in "suggested".
+2. "notes": A brief 1-sentence usage/voice note.
 Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
 
     try {
