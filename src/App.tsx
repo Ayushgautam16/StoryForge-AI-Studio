@@ -9,6 +9,7 @@ import {
   loadSettings, 
   saveSettings,
   syncWithCloudStories,
+  deleteStoryFromCloud,
   INITIAL_STORIES
 } from './utils/storage';
 import { Header } from './components/Header';
@@ -50,14 +51,17 @@ export default function App() {
   const [isNewFolderModalOpen, setIsNewFolderModalOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Sync to localStorage & cloud
+  const hasHydratedCloudRef = useRef(false);
+
+  // Sync to localStorage & cloud (avoid overwriting cloud on very first mount before cloud fetch finishes)
   useEffect(() => {
-    saveStories(stories);
+    saveStories(stories, hasHydratedCloudRef.current);
   }, [stories]);
 
   // Initial cloud sync
   useEffect(() => {
     syncWithCloudStories().then(({ stories: cloudStories, source }) => {
+      hasHydratedCloudRef.current = true;
       if (source === 'cloud' && cloudStories.length > 0) {
         setStories(cloudStories);
       }
@@ -147,7 +151,9 @@ export default function App() {
   const handleDeleteStory = (storyId: string) => {
     const remaining = stories.filter(s => s.id !== storyId);
     if (remaining.length > 0) {
+      hasHydratedCloudRef.current = true;
       setStories(remaining);
+      deleteStoryFromCloud(storyId);
       if (activeStoryId === storyId) {
         setActiveStoryIdState(remaining[0].id);
       }

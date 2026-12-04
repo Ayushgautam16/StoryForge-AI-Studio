@@ -353,7 +353,7 @@ export function loadStories(): StoryFolder[] {
   }
 }
 
-export function saveStories(stories: StoryFolder[]) {
+export function saveStories(stories: StoryFolder[], syncToCloud = true) {
   try {
     localStorage.setItem(STORAGE_KEY_STORIES, JSON.stringify(stories));
   } catch (e) {
@@ -361,17 +361,37 @@ export function saveStories(stories: StoryFolder[]) {
   }
 
   // Asynchronous background cloud sync (non-blocking)
-  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+  if (syncToCloud && typeof window !== 'undefined' && typeof fetch !== 'undefined') {
     fetch('/api/stories/sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stories }),
-    }).catch(() => {
-      // Direct client-side Supabase sync fallback
-      import('./supabaseClient').then(({ saveStoryToSupabase }) => {
-        stories.forEach(s => saveStoryToSupabase(s));
-      }).catch(() => {});
-    });
+    })
+      .then(res => {
+        if (!res.ok) throw new Error('Sync API unavailable');
+      })
+      .catch(() => {
+        // Direct client-side Supabase sync fallback
+        import('./supabaseClient').then(({ saveStoryToSupabase }) => {
+          stories.forEach(s => saveStoryToSupabase(s));
+        }).catch(() => {});
+      });
+  }
+}
+
+export function deleteStoryFromCloud(storyId: string) {
+  if (typeof window !== 'undefined' && typeof fetch !== 'undefined') {
+    fetch(`/api/stories/${encodeURIComponent(storyId)}`, {
+      method: 'DELETE',
+    })
+      .then(res => {
+        if (!res.ok) throw new Error('Delete API unavailable');
+      })
+      .catch(() => {
+        import('./supabaseClient').then(({ deleteStoryFromSupabase }) => {
+          deleteStoryFromSupabase(storyId);
+        }).catch(() => {});
+      });
   }
 }
 
@@ -386,6 +406,14 @@ export async function syncWithCloudStories(): Promise<{ stories: StoryFolder[]; 
           localStorage.setItem(STORAGE_KEY_STORIES, JSON.stringify(migrated));
           return { stories: migrated, source: 'cloud' };
         }
+      }
+      // Direct client-side Supabase read fallback (for static deployments)
+      const { fetchStoriesFromSupabase } = await import('./supabaseClient');
+      const cloudDirect = await fetchStoriesFromSupabase();
+      if (cloudDirect && cloudDirect.length > 0) {
+        const migrated = cloudDirect.map(migrateStory);
+        localStorage.setItem(STORAGE_KEY_STORIES, JSON.stringify(migrated));
+        return { stories: migrated, source: 'cloud' };
       }
     }
   } catch (e) {
@@ -435,7 +463,15 @@ export function saveSettings(settings: AppSettings) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(settings),
-    }).catch(() => {});
+    })
+      .then(res => {
+        if (!res.ok) throw new Error('Settings API unavailable');
+      })
+      .catch(() => {
+        import('./supabaseClient').then(({ saveSettingsToSupabase }) => {
+          saveSettingsToSupabase(settings);
+        }).catch(() => {});
+      });
   }
 }
 
