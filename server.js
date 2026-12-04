@@ -425,6 +425,90 @@ app.post("/api/scan-audit", (req, res) => {
     res.status(500).json({ error: e.message });
   }
 });
+app.post("/api/suggest-entity", async (req, res) => {
+  try {
+    const {
+      original,
+      entryType = "rule",
+      storyTitle = "Story",
+      genre = "Fiction",
+      category = "Terminology",
+      customApiKey
+    } = req.body || {};
+    if (!original || typeof original !== "string" || !original.trim()) {
+      res.status(400).json({ error: "Original text is required for auto-suggestion." });
+      return;
+    }
+    const apiKey = customApiKey?.trim() || process.env.GEMINI_API_KEY;
+    const isRealKey = apiKey && apiKey !== "MY_GEMINI_API_KEY" && !apiKey.startsWith("MY_");
+    const fallbackSuggest = () => {
+      const clean = original.trim();
+      if (entryType === "character") {
+        return {
+          suggested: `${clean} (Localized)`,
+          notes: `Auto-localized character voice & identity for ${storyTitle}.`
+        };
+      }
+      if (entryType === "location") {
+        return {
+          suggested: `${clean} (\u0915\u094D\u0937\u0947\u0924\u094D\u0930 / Nagari)`,
+          notes: `Localized regional place name for ${storyTitle}.`
+        };
+      }
+      return {
+        suggested: `${clean} (\u0938\u094D\u0925\u093E\u0928\u0940\u092F \u0930\u0942\u092A)`,
+        notes: `Contextual ${category} adaptation for ${storyTitle}.`
+      };
+    };
+    if (!isRealKey) {
+      res.json(fallbackSuggest());
+      return;
+    }
+    const ai = new GoogleGenAI({ apiKey });
+    const targetModel = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+    const prompt = `You are localizing a ${genre} story titled "${storyTitle}" for an Indian Hindi/Hinglish fiction audience.
+Entry Type: ${entryType} (Category: ${category})
+Original Term/Name: "${original.trim()}"
+
+Provide an evocative, natural Hindi + English/Romanized localized replacement (e.g. "\u0930\u0941\u0926\u094D\u0930 (Rudra)" for a protagonist or "\u0938\u094D\u0935\u0930\u094D\u0923 \u091A\u0915\u094D\u0930 (Swarna Chakra)" for a power term) and a brief 1-sentence usage/voice note.
+Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
+    try {
+      const callModel = async (modelName) => ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              suggested: { type: Type.STRING },
+              notes: { type: Type.STRING }
+            }
+          }
+        }
+      });
+      let response;
+      try {
+        response = await callModel(targetModel);
+      } catch {
+        response = await callModel("gemini-flash-latest");
+      }
+      const parsed = JSON.parse(response.text || "{}");
+      if (parsed.suggested) {
+        res.json({
+          suggested: parsed.suggested,
+          notes: parsed.notes || `Auto-localized for ${storyTitle}.`
+        });
+        return;
+      }
+    } catch (err) {
+      console.info("Auto-suggest fallback used:", err?.message);
+    }
+    res.json(fallbackSuggest());
+  } catch (e) {
+    res.status(500).json({ error: e.message || "Auto-suggest failed" });
+  }
+});
 app.get("/api/health", async (_req, res) => {
   res.json({
     status: "healthy",
