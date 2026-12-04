@@ -101,6 +101,8 @@ export interface BatchQueueItem {
   outputWordCount?: number;
   localizedText?: string;
   discoveredEntitiesCount?: number;
+  currentStep?: 0 | 1 | 2 | 3 | 4;
+  stepLabel?: string;
   error?: string;
 }
 

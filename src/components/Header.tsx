@@ -25,6 +25,9 @@ interface HeaderProps {
   onOpenSettings: () => void;
   onOpenNewFolderModal: () => void;
   onOpenMobileSidebar?: () => void;
+  isBatchRunning?: boolean;
+  batchCompletedCount?: number;
+  batchTotalCount?: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -36,14 +39,23 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenSettings,
   onOpenNewFolderModal,
   onOpenMobileSidebar,
+  isBatchRunning = false,
+  batchCompletedCount = 0,
+  batchTotalCount = 0,
 }) => {
   const [isStoryDropdownOpen, setIsStoryDropdownOpen] = useState(false);
   const activeStory = stories.find(s => s.id === activeStoryId) || stories[0];
 
+  const batchBadge = isBatchRunning
+    ? `${batchCompletedCount}/${batchTotalCount} Live`
+    : batchTotalCount > 0
+    ? `${batchTotalCount}`
+    : 'Batch';
+
   const navItems = [
     { id: 'dashboard' as const, label: 'Dashboard (Workspace)', icon: Sparkles, badge: 'Studio' },
     { id: 'library' as const, label: 'Master Library (Folders)', icon: Layers, badge: `${stories.length}` },
-    { id: 'batch' as const, label: 'Background Batch', icon: Clock, badge: 'Batch' },
+    { id: 'batch' as const, label: 'Background Batch', icon: Clock, badge: batchBadge },
     { id: 'audit' as const, label: 'Scan & Audit', icon: Eye, badge: 'Diff' },
   ];
 
@@ -211,7 +223,11 @@ export const Header: React.FC<HeaderProps> = ({
                 <Icon className="w-3.5 h-3.5" />
                 <span>{item.label}</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
-                  isActive ? 'bg-cyan-500/30 text-cyan-200' : 'bg-slate-800 text-slate-400'
+                  item.id === 'batch' && isBatchRunning
+                    ? 'bg-emerald-500/30 text-emerald-300 animate-pulse'
+                    : isActive
+                    ? 'bg-cyan-500/30 text-cyan-200'
+                    : 'bg-slate-800 text-slate-400'
                 }`}>
                   {item.badge}
                 </span>

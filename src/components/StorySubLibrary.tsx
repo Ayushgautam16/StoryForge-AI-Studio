@@ -29,10 +29,12 @@ import {
   Download,
   RefreshCw,
   Send,
-  Loader2
+  Loader2,
+  MapPin,
+  Wand2
 } from 'lucide-react';
 import { extractTextFromFile, scanTextForEntities } from '../utils/docxPdfParser';
-import { downloadTextFile, localizeChapterApi } from '../utils/storyActions';
+import { downloadTextFile, localizeChapterApi, suggestEntityLocalization } from '../utils/storyActions';
 
 interface StorySubLibraryProps {
   story: StoryFolder;
@@ -79,8 +81,24 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   const [isEditingFolderTitle, setIsEditingFolderTitle] = useState(false);
   const [folderTitle, setFolderTitle] = useState(story.title);
 
-  // Categories list for Rulebooks
-  const categoriesList = ['Terminology', 'Tone & Style', 'World Settings', 'Locations (Nested)', 'Power System'];
+  // Categories list for Rulebooks (strictly Rulebook categories, not character/location)
+  const categoriesList = ['Terminology', 'World Settings', 'Power System', 'Artifacts & Weapons', 'Sect & Clan Rules'];
+  const rulebookNamePresets = [
+    'Rulebook 3',
+    'Power System Rules',
+    'Sect & Clan Rules',
+    'Artifacts & Weapons',
+    'World Lore',
+    'Dialogue & Cultural Terms',
+  ];
+
+  const parseRulebookLabel = (label: string) => {
+    const match = label.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+    if (match) {
+      return { name: match[1].trim(), category: match[2].trim() };
+    }
+    return { name: label.trim(), category: 'World Settings' };
+  };
 
   // 2. Rulebook Tabs State with Editable Names and Categories
   const [rulebooks, setRulebooks] = useState<RulebookTabItem[]>(() => {
@@ -90,10 +108,11 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
     ];
     if (story.customRulebooks && story.customRulebooks.length > 0) {
       story.customRulebooks.forEach((crb, idx) => {
+        const parsed = parseRulebookLabel(crb.label || `Rulebook ${idx + 3}`);
         base.push({
           id: crb.id || `r_custom_${idx}`,
-          name: crb.label.replace(/\s*\([^)]*\)/, '') || `Rulebook ${idx + 3}`,
-          category: 'World Settings',
+          name: parsed.name || `Rulebook ${idx + 3}`,
+          category: parsed.category || 'World Settings',
           rules: crb.rules || []
         });
       });
@@ -126,7 +145,12 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   // Add Custom Rulebook Tab Modal
   const [showAddTabModal, setShowAddTabModal] = useState(false);
   const [customTabName, setCustomTabName] = useState('');
-  const [customTabCategory, setCustomTabCategory] = useState('World Settings');
+  const [customTabPreset, setCustomTabPreset] = useState('Rulebook 3');
+  const [customTabCategory, setCustomTabCategory] = useState('Terminology');
+
+  // Auto / Manual Change New Mode for + New Entry modal
+  const [entryMode, setEntryMode] = useState<'manual' | 'auto'>('manual');
+  const [isAutoSuggesting, setIsAutoSuggesting] = useState(false);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -171,10 +195,11 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
       if (story.customRulebooks && story.customRulebooks.length > 0) {
         story.customRulebooks.forEach((crb, idx) => {
           const existing = prev.find(p => p.id === crb.id);
+          const parsed = parseRulebookLabel(crb.label || `Rulebook ${idx + 3}`);
           base.push({
             id: crb.id || `r_custom_${idx}`,
-            name: existing?.name || crb.label.replace(/\s*\([^)]*\)/, '') || `Rulebook ${idx + 3}`,
-            category: existing?.category || 'World Settings',
+            name: existing?.name || parsed.name || `Rulebook ${idx + 3}`,
+            category: existing?.category || parsed.category || 'World Settings',
             rules: crb.rules || []
           });
         });
@@ -216,11 +241,12 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
 
   // Add New Custom Rulebook Tab (+)
   const handleAddCustomRulebook = () => {
-    if (!customTabName.trim()) return;
+    const finalName = (customTabName.trim() || customTabPreset || '').trim();
+    if (!finalName) return;
     const newTabId = `r_${Date.now()}`;
     const newTab: RulebookTabItem = {
       id: newTabId,
-      name: customTabName.trim(),
+      name: finalName,
       category: customTabCategory,
       rules: []
     };
@@ -240,8 +266,47 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
     });
 
     setCustomTabName('');
+    setCustomTabPreset('Rulebook 3');
     setShowAddTabModal(false);
     setActiveSubTab(newTabId);
+  };
+
+  // Auto-suggest Change New value via AI endpoint
+  const handleAutoSuggestEntry = async () => {
+    const isCharOrLoc = activeSubTab === 'chars' || activeSubTab === 'locations';
+    const original = (isCharOrLoc ? newOrigName : newKeyword).trim();
+    if (!original || isAutoSuggesting) return;
+
+    setIsAutoSuggesting(true);
+    try {
+      const entryType =
+        activeSubTab === 'locations' || charType.toLowerCase().includes('location')
+          ? 'location'
+          : isCharOrLoc
+          ? 'character'
+          : 'rule';
+
+      const result = await suggestEntityLocalization({
+        original,
+        entryType,
+        story,
+        category: activeRulebook?.category || charType,
+        customApiKey,
+      });
+
+      if (isCharOrLoc) {
+        if (result.suggested) setNewTargetName(result.suggested);
+        if (result.notes && !newPersona.trim()) setNewPersona(result.notes);
+      } else {
+        if (result.suggested) setNewTranslation(result.suggested);
+        if (result.notes && !newRuleNotes.trim()) setNewRuleNotes(result.notes);
+      }
+    } catch (err: any) {
+      setUploadFeedback(`Auto-suggest error: ${err?.message || 'Unable to suggest'}`);
+      setTimeout(() => setUploadFeedback(null), 3500);
+    } finally {
+      setIsAutoSuggesting(false);
+    }
   };
 
   // Delete Rulebook Tab
@@ -287,7 +352,7 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             keyword: newKeyword.trim(),
             translation: newTranslation.trim(),
             contextNotes: newRuleNotes.trim(),
-            isAuto: false,
+            isAuto: entryMode === 'auto',
             updatedAt: new Date().toISOString()
           });
         }
@@ -374,7 +439,7 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
         newName: newTargetName.trim(),
         personality: newPersona.trim(),
         type: charType,
-        isAuto: false,
+        isAuto: entryMode === 'auto',
         updatedAt: new Date().toISOString()
       };
       updatedChars.push(newChar);
@@ -541,7 +606,7 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
 
   // Next Sub-Library tab navigation
   const handleNextSubTab = () => {
-    const orderedTabs = [...rulebooks.map(r => r.id), 'chars', 'history'];
+    const orderedTabs = [...rulebooks.map(r => r.id), 'locations', 'chars', 'history'];
     const currentIndex = orderedTabs.indexOf(activeSubTab);
     if (currentIndex !== -1 && currentIndex < orderedTabs.length - 1) {
       setActiveSubTab(orderedTabs[currentIndex + 1]);
@@ -620,7 +685,9 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   };
 
   const activeRulebook = rulebooks.find(b => b.id === activeSubTab);
-  const isRulebook = activeSubTab !== 'chars' && activeSubTab !== 'history';
+  const isRulebook = activeSubTab !== 'chars' && activeSubTab !== 'locations' && activeSubTab !== 'history';
+  const locationEntities = characters.filter(c => (c.type || '').toLowerCase().includes('location'));
+  const characterEntities = characters.filter(c => !(c.type || '').toLowerCase().includes('location'));
 
   return (
     <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 sm:p-6 shadow-xl space-y-6">
@@ -779,6 +846,22 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
           </div>
         ))}
 
+        {/* Location Tab */}
+        <button
+          onClick={() => setActiveSubTab('locations')}
+          className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-all ${
+            activeSubTab === 'locations' ? 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/40' : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900/60'
+          }`}
+        >
+          <MapPin className="w-4 h-4" />
+          <span>Location</span>
+          <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
+            activeSubTab === 'locations' ? 'bg-cyan-500/30 text-cyan-200' : 'bg-slate-800 text-slate-400'
+          }`}>
+            {locationEntities.length}
+          </span>
+        </button>
+
         {/* Character Sheet Tab */}
         <button
           onClick={() => setActiveSubTab('chars')}
@@ -791,7 +874,7 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
           <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono ${
             activeSubTab === 'chars' ? 'bg-cyan-500/30 text-cyan-200' : 'bg-slate-800 text-slate-400'
           }`}>
-            {characters.length}
+            {characterEntities.length}
           </span>
         </button>
 
@@ -813,12 +896,17 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
 
         {/* '+' Button to Add New Custom Rulebook Tab */}
         <button
-          onClick={() => setShowAddTabModal(true)}
+          onClick={() => {
+            setCustomTabPreset('Rulebook 3');
+            setCustomTabName('Rulebook 3');
+            setCustomTabCategory('Terminology');
+            setShowAddTabModal(true);
+          }}
           className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 text-cyan-400 rounded-lg text-sm font-medium border border-slate-700 transition-colors ml-auto sm:ml-0"
-          title="Add New Custom Rulebook (e.g., Rulebook 3 - World Settings)"
+          title="Add New Custom Rulebook"
         >
           <PlusCircle className="w-4 h-4" /> 
-          <span>Add Rulebook</span>
+          <span>Add New</span>
         </button>
       </div>
 
@@ -829,7 +917,7 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
           type="text"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
-          placeholder={`Search ${isRulebook ? (activeRulebook?.name || 'rules') : activeSubTab === 'chars' ? 'characters' : 'saved chapters'}...`}
+          placeholder={`Search ${isRulebook ? (activeRulebook?.name || 'rules') : activeSubTab === 'locations' ? 'locations' : activeSubTab === 'chars' ? 'characters' : 'saved chapters'}...`}
           className="w-full pl-10 pr-4 py-2 bg-slate-950/80 border border-slate-800 rounded-xl text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
         />
       </div>
@@ -838,10 +926,15 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
       <div className="space-y-4 pt-2">
         <div className="flex items-center justify-between">
           <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider flex items-center gap-2">
-            {activeSubTab === 'chars' ? (
+            {activeSubTab === 'locations' ? (
+              <>
+                <MapPin className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Location Mapping</span>
+              </>
+            ) : activeSubTab === 'chars' ? (
               <>
                 <Users className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Character &amp; Location Mapping</span>
+                <span>Character Mapping</span>
               </>
             ) : activeSubTab === 'history' ? (
               <>
@@ -861,10 +954,11 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             <button
               onClick={() => {
                 setEditingItemId(null);
+                setEntryMode('manual');
                 setNewKeyword('');
                 setNewTranslation('');
                 setNewRuleNotes('');
-                setCharType('Main Character');
+                setCharType(activeSubTab === 'locations' ? 'Location (Nested)' : 'Main Character');
                 setNewOrigName('');
                 setNewTargetName('');
                 setNewPersona('');
@@ -935,9 +1029,9 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
         </div>
 
         {/* Content Display: Character & Location Sheet */}
-        {activeSubTab === 'chars' && (
+        {(activeSubTab === 'chars' || activeSubTab === 'locations') && (
           <div className="space-y-2.5">
-            {characters
+            {(activeSubTab === 'locations' ? locationEntities : characterEntities)
               .filter(char => 
                 (char.originalName || '').toLowerCase().includes(searchQuery.toLowerCase()) || 
                 (char.newName || '').toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -998,9 +1092,9 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
                 </div>
               ))}
 
-            {characters.length === 0 && (
+            {(activeSubTab === 'locations' ? locationEntities : characterEntities).length === 0 && (
               <div className="py-8 text-center text-slate-500 text-xs">
-                No character or location entries yet. Click "Add New Entry (+)" to create one.
+                No {activeSubTab === 'locations' ? 'location' : 'character'} entries yet. Click &quot;Add New Entry (+)&quot; to create one.
               </div>
             )}
           </div>
@@ -1314,24 +1408,30 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
-              {activeSubTab === 'chars' ? (
+              {activeSubTab === 'chars' || activeSubTab === 'locations' ? (
                 <>
-                  <Users className="w-5 h-5 text-cyan-400" />
-                  <span>{editingItemId ? 'Edit Character / Location' : 'Add Character / Nested Location'}</span>
+                  {activeSubTab === 'locations' ? <MapPin className="w-5 h-5 text-cyan-400" /> : <Users className="w-5 h-5 text-cyan-400" />}
+                  <span>
+                    {editingItemId
+                      ? 'Edit Character / Location'
+                      : activeSubTab === 'locations'
+                      ? 'Add New Location'
+                      : 'Add New Character'}
+                  </span>
                 </>
               ) : (
                 <>
                   <BookOpen className="w-5 h-5 text-cyan-400" />
-                  <span>{editingItemId ? 'Edit Rule' : `Add Rule to ${activeRulebook?.name}`}</span>
+                  <span>{editingItemId ? 'Edit Rule' : `Add New Entry — ${activeRulebook?.name}`}</span>
                 </>
               )}
             </h3>
 
-            {activeSubTab === 'chars' ? (
+            {activeSubTab === 'chars' || activeSubTab === 'locations' ? (
               <form onSubmit={handleSaveCharacterEntry} className="space-y-3.5 text-xs">
                 {/* Character Type Selection Dropdown */}
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1 font-medium">Character / Entity Type (Select or Type)</label>
+                  <label className="text-xs text-slate-400 block mb-1 font-medium">Entity Type</label>
                   <select
                     value={charType}
                     onChange={(e) => setCharType(e.target.value)}
@@ -1346,37 +1446,77 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Original Name / Location Name</label>
+                  <label className="text-xs text-slate-400 block mb-1 font-mono">Original</label>
                   <input
                     type="text"
                     required
                     value={newOrigName}
                     onChange={(e) => setNewOrigName(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. Lin Feng OR India > Bihar > Muzaffarpur"
+                    placeholder="Typing original name / location..."
                   />
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Localized Target Name</label>
-                  <input
-                    type="text"
-                    required
-                    value={newTargetName}
-                    onChange={(e) => setNewTargetName(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. रुद्र (Rudra) OR मुजफ्फरपुर (Muzaffarpur)"
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-400 font-mono">Change New (Localized)</label>
+                    <div className="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-[10px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => setEntryMode('manual')}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          entryMode === 'manual' ? 'bg-cyan-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Manually
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEntryMode('auto');
+                          if (newOrigName.trim()) handleAutoSuggestEntry();
+                        }}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          entryMode === 'auto' ? 'bg-emerald-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={newTargetName}
+                      onChange={(e) => setNewTargetName(e.target.value)}
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                      placeholder={entryMode === 'auto' ? 'Click Auto to generate or type...' : 'Typing localized name...'}
+                    />
+                    {entryMode === 'auto' && (
+                      <button
+                        type="button"
+                        onClick={handleAutoSuggestEntry}
+                        disabled={isAutoSuggesting || !newOrigName.trim()}
+                        className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 disabled:opacity-40 shrink-0"
+                        title="Auto-generate localized name via AI"
+                      >
+                        {isAutoSuggesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                        <span>Auto</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Voice / Hierarchy Notes</label>
+                  <label className="text-xs text-slate-400 block mb-1 font-mono">Note</label>
                   <input
                     type="text"
                     value={newPersona}
                     onChange={(e) => setNewPersona(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. Quiet, lethal, pragmatic OR Under State jurisdiction"
+                    placeholder="Typing voice / hierarchy note..."
                   />
                 </div>
 
@@ -1402,35 +1542,77 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             ) : (
               <form onSubmit={handleSaveRuleEntry} className="space-y-3.5 text-xs">
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1 font-mono">Keyword (Original)</label>
+                  <label className="text-xs text-slate-400 block mb-1 font-mono">Original</label>
                   <input
                     type="text"
                     required
                     value={newKeyword}
                     onChange={(e) => setNewKeyword(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. Qi Gathering, Golden Core..."
+                    placeholder="Typing original term..."
                   />
                 </div>
+
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1 font-mono">Translation (Localized)</label>
-                  <input
-                    type="text"
-                    required
-                    value={newTranslation}
-                    onChange={(e) => setNewTranslation(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="e.g. प्राण ऊर्जा (Qi), स्वर्ण चक्र..."
-                  />
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs text-slate-400 font-mono">Change New</label>
+                    <div className="inline-flex rounded-lg bg-slate-950 border border-slate-700 p-0.5 text-[10px] font-mono">
+                      <button
+                        type="button"
+                        onClick={() => setEntryMode('manual')}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          entryMode === 'manual' ? 'bg-cyan-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Manually
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEntryMode('auto');
+                          if (newKeyword.trim()) handleAutoSuggestEntry();
+                        }}
+                        className={`px-2 py-0.5 rounded-md transition-colors ${
+                          entryMode === 'auto' ? 'bg-emerald-600 text-white font-bold' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        Auto
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      required
+                      value={newTranslation}
+                      onChange={(e) => setNewTranslation(e.target.value)}
+                      className="flex-1 bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                      placeholder={entryMode === 'auto' ? 'Click Auto to generate or type...' : 'Typing localized replacement...'}
+                    />
+                    {entryMode === 'auto' && (
+                      <button
+                        type="button"
+                        onClick={handleAutoSuggestEntry}
+                        disabled={isAutoSuggesting || !newKeyword.trim()}
+                        className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 disabled:opacity-40 shrink-0"
+                        title="Auto-generate localized term via AI"
+                      >
+                        {isAutoSuggesting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wand2 className="w-3.5 h-3.5" />}
+                        <span>Auto</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1 font-mono">Notes / Context (Optional)</label>
+                  <label className="text-xs text-slate-400 block mb-1 font-mono">Note</label>
                   <input
                     type="text"
                     value={newRuleNotes}
                     onChange={(e) => setNewRuleNotes(e.target.value)}
                     className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                    placeholder="Context notes or tone guidance..."
+                    placeholder="Typing note or usage context..."
                   />
                 </div>
                 <div className="flex justify-end gap-3 pt-2 border-t border-slate-800">
@@ -1457,33 +1639,57 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
         </div>
       )}
 
-      {/* MODAL: ADD CUSTOM RULEBOOK TAB */}
+      {/* MODAL: ADD CUSTOM RULEBOOK TAB (Rulebook only — Select/Type Name + Only Select Category) */}
       {showAddTabModal && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4 backdrop-blur-sm">
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 w-full max-w-md shadow-2xl space-y-4">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
               <PlusCircle className="w-5 h-5 text-cyan-400" />
-              <span>Create New Rulebook Tab</span>
+              <span>+ Add New Rulebook</span>
             </h3>
             
             <div className="space-y-3 text-xs">
               <div>
                 <label className="text-xs text-slate-400 block mb-1 font-medium">
-                  Rulebook Name
+                  Name (Select preset or type manually)
                 </label>
-                <input
-                  type="text"
-                  value={customTabName}
-                  onChange={(e) => setCustomTabName(e.target.value)}
-                  placeholder="e.g. Rulebook 3 - Cultivation Ranks"
-                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
-                  autoFocus
-                />
+                <div className="space-y-2">
+                  <select
+                    value={customTabPreset}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setCustomTabPreset(val);
+                      if (val !== '__custom__') {
+                        setCustomTabName(val);
+                      } else {
+                        setCustomTabName('');
+                      }
+                    }}
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-cyan-400 font-medium focus:outline-none focus:border-cyan-400"
+                  >
+                    {rulebookNamePresets.map(preset => (
+                      <option key={preset} value={preset}>{preset}</option>
+                    ))}
+                    <option value="__custom__">Type Manually...</option>
+                  </select>
+
+                  <input
+                    type="text"
+                    value={customTabName}
+                    onChange={(e) => {
+                      setCustomTabName(e.target.value);
+                      setCustomTabPreset('__custom__');
+                    }}
+                    placeholder="Or type custom Rulebook name manually..."
+                    className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400"
+                    autoFocus
+                  />
+                </div>
               </div>
 
               <div>
                 <label className="text-xs text-slate-400 block mb-1 font-medium">
-                  Category
+                  Category (Rulebook only — Select)
                 </label>
                 <select
                   value={customTabCategory}
@@ -1494,6 +1700,9 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
                 </select>
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Only Rulebook categories (use Character Sheet / Location tabs for characters &amp; places).
+                </p>
               </div>
             </div>
 

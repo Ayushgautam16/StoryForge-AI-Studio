@@ -502,6 +502,102 @@ app.post('/api/scan-audit', (req: Request, res: Response) => {
   }
 });
 
+// POST /api/suggest-entity - Auto-generate localized name/translation & context note via Gemini AI
+app.post('/api/suggest-entity', async (req: Request, res: Response) => {
+  try {
+    const {
+      original,
+      entryType = 'rule',
+      storyTitle = 'Story',
+      genre = 'Fiction',
+      category = 'Terminology',
+      customApiKey,
+    } = req.body || {};
+
+    if (!original || typeof original !== 'string' || !original.trim()) {
+      res.status(400).json({ error: 'Original text is required for auto-suggestion.' });
+      return;
+    }
+
+    const apiKey = customApiKey?.trim() || process.env.GEMINI_API_KEY;
+    const isRealKey = apiKey && apiKey !== 'MY_GEMINI_API_KEY' && !apiKey.startsWith('MY_');
+
+    const fallbackSuggest = () => {
+      const clean = original.trim();
+      if (entryType === 'character') {
+        return {
+          suggested: `${clean} (Localized)`,
+          notes: `Auto-localized character voice & identity for ${storyTitle}.`,
+        };
+      }
+      if (entryType === 'location') {
+        return {
+          suggested: `${clean} (क्षेत्र / Nagari)`,
+          notes: `Localized regional place name for ${storyTitle}.`,
+        };
+      }
+      return {
+        suggested: `${clean} (स्थानीय रूप)`,
+        notes: `Contextual ${category} adaptation for ${storyTitle}.`,
+      };
+    };
+
+    if (!isRealKey) {
+      res.json(fallbackSuggest());
+      return;
+    }
+
+    const ai = new GoogleGenAI({ apiKey });
+    const targetModel = process.env.GEMINI_MODEL || 'gemini-3.1-flash-lite';
+    const prompt = `You are localizing a ${genre} story titled "${storyTitle}" for an Indian Hindi/Hinglish fiction audience.
+Entry Type: ${entryType} (Category: ${category})
+Original Term/Name: "${original.trim()}"
+
+Provide an evocative, natural Hindi + English/Romanized localized replacement (e.g. "रुद्र (Rudra)" for a protagonist or "स्वर्ण चक्र (Swarna Chakra)" for a power term) and a brief 1-sentence usage/voice note.
+Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
+
+    try {
+      const callModel = async (modelName: string) =>
+        ai.models.generateContent({
+          model: modelName,
+          contents: prompt,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                suggested: { type: Type.STRING },
+                notes: { type: Type.STRING },
+              },
+            },
+          },
+        });
+
+      let response;
+      try {
+        response = await callModel(targetModel);
+      } catch {
+        response = await callModel('gemini-flash-latest');
+      }
+
+      const parsed = JSON.parse(response.text || '{}');
+      if (parsed.suggested) {
+        res.json({
+          suggested: parsed.suggested,
+          notes: parsed.notes || `Auto-localized for ${storyTitle}.`,
+        });
+        return;
+      }
+    } catch (err: any) {
+      console.info('Auto-suggest fallback used:', err?.message);
+    }
+
+    res.json(fallbackSuggest());
+  } catch (e: any) {
+    res.status(500).json({ error: e.message || 'Auto-suggest failed' });
+  }
+});
+
 // GET /api/health - Service health check
 app.get('/api/health', async (_req: Request, res: Response) => {
   res.json({

@@ -23,25 +23,25 @@ import { downloadTextFile } from '../utils/storyActions';
 
 interface BackgroundBatchProps {
   activeStory: StoryFolder;
-  onUpdateStory: (updatedStory: StoryFolder) => void;
   queue: BatchQueueItem[];
   setQueue: React.Dispatch<React.SetStateAction<BatchQueueItem[]>>;
+  isProcessingBatch: boolean;
+  newDiscoveredCount: number;
+  onRunBatch: (itemsSnapshot: BatchQueueItem[], forceAll?: boolean) => void;
   onOpenHistory?: () => void;
   onNavigateToScanAudit?: (source: string, output: string) => void;
-  customApiKey?: string;
 }
 
 export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
   activeStory,
-  onUpdateStory,
   queue,
   setQueue,
+  isProcessingBatch,
+  newDiscoveredCount,
+  onRunBatch,
   onOpenHistory,
   onNavigateToScanAudit,
-  customApiKey,
 }) => {
-  const [isProcessingBatch, setIsProcessingBatch] = useState(false);
-  const [newDiscoveredCount, setNewDiscoveredCount] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   // New chapter input modal state
@@ -73,129 +73,9 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
     setIsAddingChapter(false);
   };
 
-  const runBatchItems = async (itemsSnapshot: BatchQueueItem[], forceAll = false) => {
-    if (isProcessingBatch || itemsSnapshot.length === 0) return;
-    setIsProcessingBatch(true);
-    let totalAutoDiscovered = 0;
-
-    let updatedStory = { ...activeStory };
-
-    for (let i = 0; i < itemsSnapshot.length; i++) {
-      const item = itemsSnapshot[i];
-      if (!forceAll && item.status === 'completed') continue;
-
-      // Mark processing
-      setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'processing', progress: 15 } : q));
-
-      try {
-        // Animate progress smoothly
-        const interval = setInterval(() => {
-          setQueue(prev => prev.map(q => {
-            if (q.id === item.id && q.progress < 85) {
-              return { ...q, progress: q.progress + 15 };
-            }
-            return q;
-          }));
-        }, 300);
-
-        const res = await fetch('/api/localize', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text: item.sourceText,
-            language: item.language,
-            minWords: item.minWords,
-            storyTitle: activeStory.title,
-            rulebook1: updatedStory.rulebook1,
-            rulebook2: updatedStory.rulebook2,
-            customRulebooks: updatedStory.customRulebooks || [],
-            characters: updatedStory.characters || (updatedStory as any).characterLocations || [],
-            characterLocations: updatedStory.characters || (updatedStory as any).characterLocations || [],
-            customApiKey,
-          }),
-        });
-
-        clearInterval(interval);
-
-        if (!res.ok) throw new Error('Batch localization error');
-        const data = await res.json();
-
-        // Auto-save newly discovered entities directly into the active Story Folder's Sub-Library!
-        let discoveredInThisChapter = 0;
-        if (data.discoveredEntities) {
-          if (Array.isArray(data.discoveredEntities.characters)) {
-            updatedStory.characters = updatedStory.characters || [...(activeStory.characters || (activeStory as any).characterLocations || [])];
-            for (const newChar of data.discoveredEntities.characters) {
-              const exists = updatedStory.characters.some(
-                c => c.originalName.toLowerCase() === newChar.originalName.toLowerCase()
-              );
-              if (!exists && newChar.originalName) {
-                updatedStory.characters.push({
-                  id: `cl-auto-batch-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
-                  originalName: newChar.originalName,
-                  newName: newChar.suggestedName || newChar.originalName,
-                  personality: 'Auto-discovered in background batch processing',
-                  role: newChar.role || 'Background Clan Figure',
-                  voiceNotes: newChar.voiceNotes || 'Consistent speech delivery',
-                  isAuto: true,
-                  updatedAt: new Date().toISOString(),
-                });
-                discoveredInThisChapter++;
-                totalAutoDiscovered++;
-              }
-            }
-          }
-        }
-
-        // Save or update chapter in story's history
-        const existingHistory = [...(updatedStory.history || (activeStory as any).savedChapters || [])];
-        const matchIdx = existingHistory.findIndex(
-          h => h.title === item.chapterTitle && h.sourceText === item.sourceText
-        );
-        const chapterRecord = {
-          id: matchIdx >= 0 ? existingHistory[matchIdx].id : `batch-ch-${Date.now()}-${item.chapterNumber}`,
-          chapterNumber: item.chapterNumber,
-          title: item.chapterTitle,
-          sourceText: item.sourceText,
-          outputText: data.localizedText,
-          wordCount: data.outputWordCount || 420,
-          timestamp: new Date().toISOString(),
-          minWords: item.minWords,
-          language: item.language,
-          changesSummary: data.changesSummary || `Batch localized with Master Novelist engine.`,
-          auditIssuesCount: data.auditIssues?.length || 0,
-        };
-        if (matchIdx >= 0) {
-          existingHistory[matchIdx] = chapterRecord;
-        } else {
-          existingHistory.unshift(chapterRecord);
-        }
-        updatedStory.history = existingHistory;
-
-        // Set completed
-        setQueue(prev => prev.map(q => q.id === item.id ? {
-          ...q,
-          status: 'completed',
-          progress: 100,
-          localizedText: data.localizedText,
-          outputWordCount: data.outputWordCount || 420,
-          discoveredEntitiesCount: discoveredInThisChapter,
-        } : q));
-
-      } catch (err: any) {
-        setQueue(prev => prev.map(q => q.id === item.id ? { ...q, status: 'error', progress: 100, error: err.message } : q));
-      }
-    }
-
-    updatedStory.updatedAt = new Date().toISOString();
-    onUpdateStory(updatedStory);
-    setNewDiscoveredCount(totalAutoDiscovered);
-    setIsProcessingBatch(false);
-  };
-
-  const handleRunBatch = () => runBatchItems(queue, false);
-  const handleRewriteAllBatch = () => runBatchItems(queue, true);
-  const handleRewriteSingleItem = (item: BatchQueueItem) => runBatchItems([item], true);
+  const handleRunBatch = () => onRunBatch(queue, false);
+  const handleRewriteAllBatch = () => onRunBatch(queue, true);
+  const handleRewriteSingleItem = (item: BatchQueueItem) => onRunBatch([item], true);
 
   const completedCount = queue.filter(q => q.status === 'completed').length;
 
@@ -361,7 +241,7 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
                       </span>
                     ) : isProcessing ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono bg-cyan-500/20 text-cyan-300 border border-cyan-500/40 animate-pulse">
-                        <Loader2 className="w-3 h-3 animate-spin" /> Rewriting...
+                        <Loader2 className="w-3 h-3 animate-spin" /> {item.stepLabel || 'Processing...'}
                       </span>
                     ) : isErr ? (
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold font-mono bg-rose-500/20 text-rose-400 border border-rose-500/40">
@@ -398,6 +278,43 @@ export const BackgroundBatch: React.FC<BackgroundBatchProps> = ({
                     style={{ width: `${item.progress}%` }}
                   />
                 </div>
+
+                {/* 4-Step Live Workflow Stepper (runs in background across tabs) */}
+                {(isProcessing || isDone) && (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 mt-2.5">
+                    {[
+                      { id: 1, label: '1. Rules Loaded' },
+                      { id: 2, label: '2. Tone Mapping' },
+                      { id: 3, label: '3. Novelist Rewrite' },
+                      { id: 4, label: '4. Audit & Save' },
+                    ].map(step => {
+                      const activeStep = isDone ? 4 : (item.currentStep || 0);
+                      const isStepDone = isDone || activeStep > step.id;
+                      const isStepActive = isProcessing && activeStep === step.id;
+                      return (
+                        <div
+                          key={step.id}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-mono border flex items-center gap-1 ${
+                            isStepDone
+                              ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-300'
+                              : isStepActive
+                              ? 'bg-cyan-950/60 border-cyan-400/60 text-cyan-300 animate-pulse'
+                              : 'bg-slate-900/60 border-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {isStepDone ? (
+                            <Check className="w-2.5 h-2.5 text-emerald-400 shrink-0" />
+                          ) : isStepActive ? (
+                            <Loader2 className="w-2.5 h-2.5 animate-spin text-cyan-400 shrink-0" />
+                          ) : (
+                            <Clock className="w-2.5 h-2.5 shrink-0" />
+                          )}
+                          <span className="truncate">{step.label}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {/* Bottom stats row */}
                 <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mt-2">

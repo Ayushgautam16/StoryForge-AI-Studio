@@ -134,3 +134,35 @@ export async function localizeChapterApi(params: {
 
   return { data, updatedStory, discoveredCount };
 }
+
+/**
+ * Call /api/suggest-entity to auto-generate a localized replacement & note
+ */
+export async function suggestEntityLocalization(params: {
+  original: string;
+  entryType: 'rule' | 'character' | 'location';
+  story: StoryFolder;
+  category?: string;
+  customApiKey?: string;
+}): Promise<{ suggested: string; notes: string }> {
+  const { original, entryType, story, category, customApiKey } = params;
+
+  const res = await fetch('/api/suggest-entity', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      original,
+      entryType,
+      storyTitle: story.title,
+      genre: story.genre,
+      category,
+      customApiKey,
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`Auto-suggest failed with status: ${res.status}`);
+  }
+
+  return await res.json();
+}
