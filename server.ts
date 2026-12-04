@@ -564,13 +564,22 @@ Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
           model: modelName,
           contents: prompt,
           config: {
+            systemInstruction:
+              'You output ONLY concise JSON. The "suggested" field MUST be a single short phrase (2-6 words, no sentences, no periods, no explanations, no alternatives). Put any explanation in "notes".',
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
               properties: {
-                suggested: { type: Type.STRING },
-                notes: { type: Type.STRING },
+                suggested: {
+                  type: Type.STRING,
+                  description: 'Short localized term or name ONLY (max 6 words, no explanation)',
+                },
+                notes: {
+                  type: Type.STRING,
+                  description: 'One brief sentence explaining usage context',
+                },
               },
+              required: ['suggested', 'notes'],
             },
           },
         });
@@ -584,8 +593,13 @@ Return STRICT JSON: {"suggested": "...", "notes": "..."}`;
 
       const parsed = JSON.parse(response.text || '{}');
       if (parsed.suggested) {
+        // Keep suggested strictly concise (strip trailing sentence explanations if model adds any)
+        const cleanSuggested = String(parsed.suggested)
+          .split(/\.\s+|(?:\s+or\s+|\s+या\s+|\s+அல்லது\s+)/i)[0]
+          .trim()
+          .replace(/\.$/, '');
         res.json({
-          suggested: parsed.suggested,
+          suggested: cleanSuggested || parsed.suggested.trim(),
           notes: parsed.notes || `Auto-localized for ${storyTitle}.`,
         });
         return;
