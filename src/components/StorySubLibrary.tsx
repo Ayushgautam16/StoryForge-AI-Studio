@@ -4,7 +4,8 @@ import {
   RuleItem, 
   CharacterItem, 
   ChapterHistory,
-  RulebookTab
+  RulebookTab,
+  LanguageBlend
 } from '../types';
 import { 
   Plus, 
@@ -17,21 +18,39 @@ import {
   History, 
   PlusCircle,
   ArrowLeft,
+  ArrowRight,
   Upload,
   Search,
   Sparkles,
   Tag,
   Clock,
   Copy,
-  CheckCheck
+  CheckCheck,
+  Download,
+  RefreshCw,
+  Send,
+  Loader2
 } from 'lucide-react';
 import { extractTextFromFile, scanTextForEntities } from '../utils/docxPdfParser';
+import { downloadTextFile, localizeChapterApi } from '../utils/storyActions';
 
 interface StorySubLibraryProps {
   story: StoryFolder;
   onUpdateStory: (updated: StoryFolder) => void;
   onBackToMasterLibrary?: () => void;
   onLoadChapterIntoDashboard?: (chapter: ChapterHistory) => void;
+  onSendToBatch?: (
+    items: Array<{
+      chapterNumber?: number;
+      chapterTitle?: string;
+      sourceText: string;
+      minWords?: number;
+      language?: LanguageBlend;
+    }>,
+    navigateToBatch?: boolean
+  ) => void;
+  onGoToDashboard?: () => void;
+  customApiKey?: string;
   initialTab?: string;
 }
 
@@ -47,6 +66,9 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   onUpdateStory,
   onBackToMasterLibrary,
   onLoadChapterIntoDashboard,
+  onSendToBatch,
+  onGoToDashboard,
+  customApiKey,
   initialTab = 'r1'
 }) => {
   // Normalize initialTab from older tab names if needed
@@ -116,6 +138,16 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   // Chapter viewing state
   const [viewingChapter, setViewingChapter] = useState<ChapterHistory | null>(null);
   const [copiedChapter, setCopiedChapter] = useState(false);
+  const [copiedChapterId, setCopiedChapterId] = useState<string | null>(null);
+  const [modalViewMode, setModalViewMode] = useState<'output' | 'source'>('output');
+  const [expandedHistoryIds, setExpandedHistoryIds] = useState<Record<string, boolean>>({});
+  const [rewritingChapterId, setRewritingChapterId] = useState<string | null>(null);
+  const [isRewritingAll, setIsRewritingAll] = useState(false);
+  const [rewriteAllProgress, setRewriteAllProgress] = useState<{
+    current: number;
+    total: number;
+    currentTitle?: string;
+  } | null>(null);
 
   // Sync state when story prop changes
   useEffect(() => {
@@ -369,6 +401,155 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
   const handleDeleteChapter = (chId: string) => {
     const updated = (story.history || []).filter(ch => ch.id !== chId);
     onUpdateStory({ ...story, history: updated, updatedAt: new Date().toISOString() });
+  };
+
+  // Copy a saved chapter's output text
+  const handleCopySavedChapter = (chapter: ChapterHistory) => {
+    navigator.clipboard.writeText(chapter.outputText || chapter.sourceText || '');
+    setCopiedChapterId(chapter.id);
+    setTimeout(() => setCopiedChapterId(null), 2000);
+  };
+
+  // Export a single saved chapter
+  const handleExportSavedChapter = (chapter: ChapterHistory) => {
+    downloadTextFile(`${chapter.title || 'Chapter'}.txt`, chapter.outputText || chapter.sourceText || '');
+  };
+
+  // Export all saved chapters in this folder
+  const handleExportAllChapters = () => {
+    const allChapters = story.history || [];
+    if (allChapters.length === 0) return;
+    const compiled = allChapters
+      .slice()
+      .reverse()
+      .map(ch => `========================================\n${ch.title}\n========================================\n\n${ch.outputText}`)
+      .join('\n\n\n');
+    downloadTextFile(`${story.title}_All_Chapters.txt`, compiled);
+  };
+
+  // Rewrite a single saved chapter and update it directly in Saved Chapters (history)
+  const handleRewriteSingleChapter = async (chapter: ChapterHistory) => {
+    const sourceToRewrite = (chapter.sourceText || chapter.outputText || '').trim();
+    if (!sourceToRewrite || rewritingChapterId || isRewritingAll) return;
+
+    setRewritingChapterId(chapter.id);
+    try {
+      const { data, updatedStory } = await localizeChapterApi({
+        text: sourceToRewrite,
+        language: chapter.language || 'natural_mix',
+        minWords: chapter.minWords || 350,
+        story,
+        customApiKey,
+      });
+
+      const updatedChapter: ChapterHistory = {
+        ...chapter,
+        outputText: data.localizedText || chapter.outputText,
+        wordCount: data.outputWordCount || chapter.wordCount,
+        changesSummary: data.changesSummary || 'Rewritten with updated Story Sub-Library rules.',
+        auditIssuesCount: data.auditIssues?.length || 0,
+        timestamp: new Date().toISOString(),
+      };
+
+      const updatedHistory = (updatedStory.history || []).map(ch =>
+        ch.id === chapter.id ? updatedChapter : ch
+      );
+
+      onUpdateStory({
+        ...updatedStory,
+        history: updatedHistory,
+        updatedAt: new Date().toISOString(),
+      });
+
+      if (viewingChapter?.id === chapter.id) {
+        setViewingChapter(updatedChapter);
+        setModalViewMode('output');
+      }
+      setUploadFeedback(`Rewritten & saved "${chapter.title}" back into Saved Chapters!`);
+      setTimeout(() => setUploadFeedback(null), 4000);
+    } catch (err: any) {
+      setUploadFeedback(`Rewrite failed: ${err?.message || 'Error'}`);
+      setTimeout(() => setUploadFeedback(null), 4000);
+    } finally {
+      setRewritingChapterId(null);
+    }
+  };
+
+  // Batch Rewrite ALL saved chapters in this folder and save them right back into Saved Chapters
+  const handleRewriteAllChapters = async () => {
+    const chaptersToRewrite = story.history || [];
+    if (chaptersToRewrite.length === 0 || isRewritingAll || rewritingChapterId) return;
+
+    setIsRewritingAll(true);
+    setRewriteAllProgress({ current: 0, total: chaptersToRewrite.length });
+
+    let workingStory: StoryFolder = {
+      ...story,
+      history: [...chaptersToRewrite],
+    };
+
+    try {
+      for (let i = 0; i < chaptersToRewrite.length; i++) {
+        const ch = chaptersToRewrite[i];
+        setRewriteAllProgress({
+          current: i + 1,
+          total: chaptersToRewrite.length,
+          currentTitle: ch.title,
+        });
+
+        const sourceToRewrite = (ch.sourceText || ch.outputText || '').trim();
+        if (!sourceToRewrite) continue;
+
+        const { data, updatedStory } = await localizeChapterApi({
+          text: sourceToRewrite,
+          language: ch.language || 'natural_mix',
+          minWords: ch.minWords || 350,
+          story: workingStory,
+          customApiKey,
+        });
+
+        const updatedChapter: ChapterHistory = {
+          ...ch,
+          outputText: data.localizedText || ch.outputText,
+          wordCount: data.outputWordCount || ch.wordCount,
+          changesSummary: data.changesSummary || 'Batch rewritten with active Sub-Library rules.',
+          auditIssuesCount: data.auditIssues?.length || 0,
+          timestamp: new Date().toISOString(),
+        };
+
+        workingStory = {
+          ...updatedStory,
+          history: (updatedStory.history || workingStory.history).map(item =>
+            item.id === ch.id ? updatedChapter : item
+          ),
+          updatedAt: new Date().toISOString(),
+        };
+
+        onUpdateStory(workingStory);
+      }
+
+      setUploadFeedback(`Batch Rewrite All complete! Rewrote and saved ${chaptersToRewrite.length} chapter(s) in Saved Chapters.`);
+      setTimeout(() => setUploadFeedback(null), 5000);
+    } catch (err: any) {
+      setUploadFeedback(`Batch Rewrite All error: ${err?.message || 'Unknown error'}`);
+      setTimeout(() => setUploadFeedback(null), 4000);
+    } finally {
+      setIsRewritingAll(false);
+      setRewriteAllProgress(null);
+    }
+  };
+
+  // Next Sub-Library tab navigation
+  const handleNextSubTab = () => {
+    const orderedTabs = [...rulebooks.map(r => r.id), 'chars', 'history'];
+    const currentIndex = orderedTabs.indexOf(activeSubTab);
+    if (currentIndex !== -1 && currentIndex < orderedTabs.length - 1) {
+      setActiveSubTab(orderedTabs[currentIndex + 1]);
+    } else if (onGoToDashboard) {
+      onGoToDashboard();
+    } else if (onBackToMasterLibrary) {
+      onBackToMasterLibrary();
+    }
   };
 
   // Document Upload Handler (.txt, .docx, .pdf)
@@ -675,8 +856,8 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             )}
           </h3>
           
-          {/* Inside Tab '+' Add New Entry Button */}
-          {activeSubTab !== 'history' && (
+          {/* Inside Tab '+' Add New Entry Button or Saved Chapters Batch Rewrite All */}
+          {activeSubTab !== 'history' ? (
             <button
               onClick={() => {
                 setEditingItemId(null);
@@ -693,6 +874,63 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             >
               <Plus className="w-3.5 h-3.5" /> Add New Entry (+)
             </button>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRewriteAllChapters}
+                disabled={isRewritingAll || !!rewritingChapterId || (story.history || []).length === 0}
+                className="flex items-center gap-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 text-slate-950 px-3.5 py-2 rounded-xl text-xs font-extrabold transition-all shadow-md shadow-amber-500/20 disabled:opacity-40"
+                title="Batch rewrite all saved chapters in this folder and save back here"
+              >
+                {isRewritingAll ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>
+                      Rewriting {rewriteAllProgress?.current || 0}/{rewriteAllProgress?.total || 0}...
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Rewrite All ({(story.history || []).length})</span>
+                  </>
+                )}
+              </button>
+
+              {onSendToBatch && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const items = (story.history || []).map((ch, idx) => ({
+                      chapterNumber: ch.chapterNumber || idx + 1,
+                      chapterTitle: ch.title,
+                      sourceText: ch.sourceText || ch.outputText,
+                      minWords: ch.minWords || 350,
+                      language: ch.language || 'natural_mix',
+                    }));
+                    onSendToBatch(items, true);
+                  }}
+                  disabled={(story.history || []).length === 0}
+                  className="flex items-center gap-1.5 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 px-3 py-2 rounded-xl text-xs font-bold transition-all disabled:opacity-40"
+                  title="Send all chapters in this folder to Background Batch queue"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send Batch</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleExportAllChapters}
+                disabled={(story.history || []).length === 0}
+                className="flex items-center gap-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 px-3 py-2 rounded-xl text-xs font-semibold transition-all disabled:opacity-40"
+                title="Export all saved chapters as .txt"
+              >
+                <Download className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Export All</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -835,64 +1073,183 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
         {/* Content Display: Saved Chapters History */}
         {activeSubTab === 'history' && (
           <div className="space-y-3">
+            {isRewritingAll && rewriteAllProgress && (
+              <div className="p-3.5 rounded-xl bg-amber-950/30 border border-amber-500/40 space-y-2">
+                <div className="flex items-center justify-between text-xs font-mono">
+                  <span className="text-amber-300 font-bold flex items-center gap-2">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    Batch Rewriting Saved Chapters: {rewriteAllProgress.current} / {rewriteAllProgress.total}
+                  </span>
+                  <span className="text-slate-400 truncate max-w-[200px]">
+                    {rewriteAllProgress.currentTitle}
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-amber-400 to-emerald-400 transition-all duration-300"
+                    style={{
+                      width: `${Math.round((rewriteAllProgress.current / Math.max(1, rewriteAllProgress.total)) * 100)}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
             {(story.history || [])
               .filter(ch => (ch.title || '').toLowerCase().includes(searchQuery.toLowerCase()))
-              .map((chapter) => (
-                <div
-                  key={chapter.id}
-                  className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-bold text-slate-100 text-sm">
-                        {chapter.title}
-                      </span>
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-mono">
-                        {new Date(chapter.timestamp).toLocaleDateString()}
-                      </span>
+              .map((chapter) => {
+                const isThisRewriting = rewritingChapterId === chapter.id;
+                const isThisCopied = copiedChapterId === chapter.id;
+                const isHistoryExpanded = !!expandedHistoryIds[chapter.id];
+
+                return (
+                  <div
+                    key={chapter.id}
+                    className="p-4 rounded-xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition-all space-y-3"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-slate-100 text-sm">
+                            {chapter.title}
+                          </span>
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-mono">
+                            {new Date(chapter.timestamp).toLocaleDateString()}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono">
+                          <span className="text-emerald-300 font-bold">
+                            Word Count: {chapter.wordCount} words
+                          </span>
+                          {chapter.language && (
+                            <>
+                              <span>•</span>
+                              <span className="text-cyan-400 uppercase">{chapter.language}</span>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => {
+                            setViewingChapter(chapter);
+                            setModalViewMode('output');
+                            setCopiedChapter(false);
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
+                        >
+                          Read
+                        </button>
+
+                        <button
+                          onClick={() => handleCopySavedChapter(chapter)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors flex items-center gap-1"
+                          title="Copy chapter output"
+                        >
+                          {isThisCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                          <span>{isThisCopied ? 'Copied' : 'Copy'}</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleExportSavedChapter(chapter)}
+                          className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors flex items-center gap-1"
+                          title="Export chapter .txt"
+                        >
+                          <Download className="w-3 h-3 text-cyan-400" />
+                          <span>Export</span>
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            setExpandedHistoryIds(prev => ({ ...prev, [chapter.id]: !prev[chapter.id] }))
+                          }
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1 ${
+                            isHistoryExpanded
+                              ? 'bg-cyan-950 text-cyan-300 border border-cyan-700/60'
+                              : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+                          }`}
+                          title="Toggle transformation & source history"
+                        >
+                          <History className="w-3 h-3 text-cyan-400" />
+                          <span>History</span>
+                        </button>
+
+                        <button
+                          onClick={() => handleRewriteSingleChapter(chapter)}
+                          disabled={isThisRewriting || isRewritingAll}
+                          className="px-2.5 py-1.5 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 text-xs font-semibold transition-colors flex items-center gap-1 disabled:opacity-40"
+                          title="Rewrite this chapter in-place with latest rules & save here"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isThisRewriting ? 'animate-spin' : ''}`} />
+                          <span>{isThisRewriting ? 'Rewriting...' : 'Rewrite'}</span>
+                        </button>
+
+                        {onLoadChapterIntoDashboard && (
+                          <button
+                            onClick={() => onLoadChapterIntoDashboard(chapter)}
+                            className="px-2.5 py-1.5 rounded-lg bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800/60 text-xs font-semibold transition-colors"
+                          >
+                            Load to Studio
+                          </button>
+                        )}
+
+                        {onSendToBatch && (
+                          <button
+                            onClick={() =>
+                              onSendToBatch(
+                                [
+                                  {
+                                    chapterNumber: chapter.chapterNumber,
+                                    chapterTitle: chapter.title,
+                                    sourceText: chapter.sourceText || chapter.outputText,
+                                    minWords: chapter.minWords || 350,
+                                    language: chapter.language || 'natural_mix',
+                                  },
+                                ],
+                                true
+                              )
+                            }
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-800/60 text-xs font-semibold transition-colors flex items-center gap-1"
+                            title="Send chapter to Background Batch"
+                          >
+                            <Send className="w-3 h-3" />
+                            <span>Batch</span>
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => handleDeleteChapter(chapter.id)}
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 text-xs transition-colors"
+                          title="Delete chapter"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono">
-                      <span className="text-emerald-300 font-bold">
-                        Word Count: {chapter.wordCount} words
-                      </span>
-                      {chapter.language && (
-                        <>
-                          <span>•</span>
-                          <span className="text-cyan-400 uppercase">{chapter.language}</span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      onClick={() => {
-                        setViewingChapter(chapter);
-                        setCopiedChapter(false);
-                      }}
-                      className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
-                    >
-                      Read
-                    </button>
-                    {onLoadChapterIntoDashboard && (
-                      <button
-                        onClick={() => onLoadChapterIntoDashboard(chapter)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-950 hover:bg-cyan-900 text-cyan-300 border border-cyan-800/60 text-xs font-semibold transition-colors"
-                      >
-                        Load to Studio
-                      </button>
+                    {isHistoryExpanded && (
+                      <div className="p-3 rounded-lg bg-slate-900/90 border border-slate-800 text-xs space-y-2">
+                        <div className="text-cyan-300 font-semibold font-mono">
+                          Changes Summary:
+                        </div>
+                        <p className="text-slate-300">
+                          {chapter.changesSummary || 'Localized chapter saved in Sub-Library.'}
+                        </p>
+                        {chapter.sourceText && (
+                          <div>
+                            <div className="text-slate-400 font-mono mb-1">Original Source Snapshot:</div>
+                            <div className="p-2 rounded bg-[#090d16] text-slate-400 max-h-28 overflow-y-auto whitespace-pre-wrap text-[11px]">
+                              {chapter.sourceText}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
-                    <button
-                      onClick={() => handleDeleteChapter(chapter.id)}
-                      className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 text-xs transition-colors"
-                      title="Delete chapter"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   </div>
-                </div>
-              ))}
+                );
+              })}
 
             {(story.history || []).length === 0 && (
               <div className="py-8 text-center text-slate-500 text-xs">
@@ -901,6 +1258,55 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             )}
           </div>
         )}
+      </div>
+
+      {/* Bottom Navigation & Batch Action Bar */}
+      <div className="pt-4 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
+        {onBackToMasterLibrary ? (
+          <button
+            type="button"
+            onClick={onBackToMasterLibrary}
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold flex items-center gap-1.5 transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Library</span>
+          </button>
+        ) : (
+          <div />
+        )}
+
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {onSendToBatch && (
+            <button
+              type="button"
+              onClick={() => {
+                const items = (story.history || []).map((ch, idx) => ({
+                  chapterNumber: ch.chapterNumber || idx + 1,
+                  chapterTitle: ch.title,
+                  sourceText: ch.sourceText || ch.outputText,
+                  minWords: ch.minWords || 350,
+                  language: ch.language || 'natural_mix',
+                }));
+                onSendToBatch(items, true);
+              }}
+              disabled={(story.history || []).length === 0}
+              className="px-3.5 py-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              title="Send all folder chapters to Background Batch"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Send Batch</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleNextSubTab}
+            className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-md shadow-cyan-950/40"
+          >
+            <span>{activeSubTab === 'history' ? 'Next: Studio' : 'Next'}</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
       </div>
 
       {/* POP-UP MODAL FOR INSIDE-TAB ADD / EDIT NEW ENTRY */}
@@ -1129,21 +1535,82 @@ export const StorySubLibrary: React.FC<StorySubLibraryProps> = ({
             </div>
 
             <div className="flex-1 overflow-y-auto py-4 whitespace-pre-wrap text-sm text-slate-200 leading-relaxed font-normal">
-              {viewingChapter.outputText}
+              {modalViewMode === 'source'
+                ? viewingChapter.sourceText || 'No original source text stored for this chapter.'
+                : viewingChapter.outputText}
             </div>
 
-            <div className="pt-3 border-t border-slate-800 flex justify-between items-center text-xs">
-              <button
-                onClick={() => {
-                  navigator.clipboard.writeText(viewingChapter.outputText);
-                  setCopiedChapter(true);
-                  setTimeout(() => setCopiedChapter(false), 2000);
-                }}
-                className="px-3.5 py-1.5 rounded-lg bg-cyan-950 text-cyan-300 border border-cyan-800/80 hover:bg-cyan-900 transition-colors flex items-center gap-1.5 font-medium"
-              >
-                {copiedChapter ? <CheckCheck className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                <span>{copiedChapter ? 'Copied to Clipboard!' : 'Copy Text'}</span>
-              </button>
+            <div className="pt-3 border-t border-slate-800 flex flex-wrap justify-between items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  onClick={() => {
+                    const text =
+                      modalViewMode === 'source'
+                        ? viewingChapter.sourceText || ''
+                        : viewingChapter.outputText;
+                    navigator.clipboard.writeText(text);
+                    setCopiedChapter(true);
+                    setTimeout(() => setCopiedChapter(false), 2000);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-cyan-950 text-cyan-300 border border-cyan-800/80 hover:bg-cyan-900 transition-colors flex items-center gap-1.5 font-medium"
+                >
+                  {copiedChapter ? <CheckCheck className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedChapter ? 'Copied!' : 'Copy'}</span>
+                </button>
+
+                <button
+                  onClick={() => handleExportSavedChapter(viewingChapter)}
+                  className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors flex items-center gap-1.5 font-medium"
+                >
+                  <Download className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Export</span>
+                </button>
+
+                <button
+                  onClick={() => setModalViewMode(prev => (prev === 'output' ? 'source' : 'output'))}
+                  className={`px-3 py-1.5 rounded-lg border transition-colors flex items-center gap-1.5 font-medium ${
+                    modalViewMode === 'source'
+                      ? 'bg-cyan-950 text-cyan-300 border-cyan-700/60'
+                      : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>{modalViewMode === 'source' ? 'View Final' : 'History / Source'}</span>
+                </button>
+
+                <button
+                  onClick={() => handleRewriteSingleChapter(viewingChapter)}
+                  disabled={rewritingChapterId === viewingChapter.id || isRewritingAll}
+                  className="px-3 py-1.5 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 transition-colors flex items-center gap-1.5 font-medium disabled:opacity-40"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${rewritingChapterId === viewingChapter.id ? 'animate-spin' : ''}`} />
+                  <span>{rewritingChapterId === viewingChapter.id ? 'Rewriting...' : 'Rewrite'}</span>
+                </button>
+              </div>
+
+              {onSendToBatch && (
+                <button
+                  onClick={() => {
+                    onSendToBatch(
+                      [
+                        {
+                          chapterNumber: viewingChapter.chapterNumber,
+                          chapterTitle: viewingChapter.title,
+                          sourceText: viewingChapter.sourceText || viewingChapter.outputText,
+                          minWords: viewingChapter.minWords || 350,
+                          language: viewingChapter.language || 'natural_mix',
+                        },
+                      ],
+                      true
+                    );
+                    setViewingChapter(null);
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 transition-colors flex items-center gap-1.5 font-bold"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Send Batch</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

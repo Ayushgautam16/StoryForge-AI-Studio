@@ -11,17 +11,37 @@ import {
   Sparkles, 
   ChevronRight,
   Clock,
-  Layers
+  Layers,
+  RefreshCw,
+  Send,
+  History,
+  ArrowRight,
+  Loader2,
+  Download
 } from 'lucide-react';
-import { StoryFolder } from '../types';
+import { StoryFolder, ChapterHistory, LanguageBlend } from '../types';
+import { downloadTextFile, localizeChapterApi } from '../utils/storyActions';
 
 interface MasterLibraryProps {
   stories: StoryFolder[];
   activeStoryId: string;
-  onSelectStoryFolder: (story: StoryFolder) => void;
+  onSelectStoryFolder: (story: StoryFolder, tab?: 'rulebook1' | 'rulebook2' | 'characters' | 'history') => void;
   onSetActiveStory: (storyId: string) => void;
   onCreateNewStory: (story: Omit<StoryFolder, 'id' | 'createdAt' | 'updatedAt' | 'rulebook1' | 'rulebook2' | 'characters' | 'history'>) => void;
   onDeleteStory: (storyId: string) => void;
+  onUpdateStory?: (updated: StoryFolder) => void;
+  onSendToBatch?: (
+    items: Array<{
+      chapterNumber?: number;
+      chapterTitle?: string;
+      sourceText: string;
+      minWords?: number;
+      language?: LanguageBlend;
+    }>,
+    navigateToBatch?: boolean
+  ) => void;
+  onGoToDashboard?: () => void;
+  customApiKey?: string;
 }
 
 export const MasterLibrary: React.FC<MasterLibraryProps> = ({
@@ -31,12 +51,77 @@ export const MasterLibrary: React.FC<MasterLibraryProps> = ({
   onSetActiveStory,
   onCreateNewStory,
   onDeleteStory,
+  onUpdateStory,
+  onSendToBatch,
+  onGoToDashboard,
+  customApiKey,
 }) => {
   const [isCreatingModal, setIsCreatingModal] = useState(false);
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [genre, setGenre] = useState('Fantasy / Wuxia');
   const [colorTheme, setColorTheme] = useState('from-cyan-600 via-teal-700 to-emerald-900');
+  const [rewritingFolderId, setRewritingFolderId] = useState<string | null>(null);
+  const [folderRewriteProgress, setFolderRewriteProgress] = useState<{ current: number; total: number } | null>(null);
+
+  const handleRewriteAllInFolder = async (story: StoryFolder) => {
+    const chapters = story.history || [];
+    if (chapters.length === 0 || !onUpdateStory || rewritingFolderId) return;
+
+    setRewritingFolderId(story.id);
+    setFolderRewriteProgress({ current: 0, total: chapters.length });
+
+    let workingStory: StoryFolder = { ...story, history: [...chapters] };
+
+    try {
+      for (let i = 0; i < chapters.length; i++) {
+        const ch = chapters[i];
+        setFolderRewriteProgress({ current: i + 1, total: chapters.length });
+        const sourceToRewrite = (ch.sourceText || ch.outputText || '').trim();
+        if (!sourceToRewrite) continue;
+
+        const { data, updatedStory } = await localizeChapterApi({
+          text: sourceToRewrite,
+          language: ch.language || 'natural_mix',
+          minWords: ch.minWords || 350,
+          story: workingStory,
+          customApiKey,
+        });
+
+        const updatedChapter: ChapterHistory = {
+          ...ch,
+          outputText: data.localizedText || ch.outputText,
+          wordCount: data.outputWordCount || ch.wordCount,
+          changesSummary: data.changesSummary || 'Batch rewritten across folder.',
+          auditIssuesCount: data.auditIssues?.length || 0,
+          timestamp: new Date().toISOString(),
+        };
+
+        workingStory = {
+          ...updatedStory,
+          history: (updatedStory.history || workingStory.history).map(item =>
+            item.id === ch.id ? updatedChapter : item
+          ),
+          updatedAt: new Date().toISOString(),
+        };
+        onUpdateStory(workingStory);
+      }
+    } finally {
+      setRewritingFolderId(null);
+      setFolderRewriteProgress(null);
+    }
+  };
+
+  const handleExportFolderChapters = (story: StoryFolder) => {
+    const chapters = story.history || [];
+    if (chapters.length === 0) return;
+    const compiled = chapters
+      .slice()
+      .reverse()
+      .map(ch => `========================================\n${ch.title}\n========================================\n\n${ch.outputText}`)
+      .join('\n\n\n');
+    downloadTextFile(`${story.title}_Saved_Chapters.txt`, compiled);
+  };
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -160,44 +245,153 @@ export const MasterLibrary: React.FC<MasterLibraryProps> = ({
                 </div>
 
                 {/* Card Actions */}
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    onClick={() => onSelectStoryFolder(story)}
-                    className="flex-1 py-2 px-3 rounded-xl bg-cyan-950/80 hover:bg-cyan-900/80 text-cyan-300 border border-cyan-800/60 font-bold text-xs flex items-center justify-center gap-1.5 transition-all"
-                  >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    <span>Open Sub-Library</span>
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-
-                  {!isActive ? (
+                <div className="space-y-2 pt-1">
+                  <div className="flex items-center gap-2">
                     <button
-                      onClick={() => onSetActiveStory(story.id)}
-                      className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
-                      title="Set as Active Story in Studio Dashboard"
+                      onClick={() => onSelectStoryFolder(story)}
+                      className="flex-1 py-2 px-3 rounded-xl bg-cyan-950/80 hover:bg-cyan-900/80 text-cyan-300 border border-cyan-800/60 font-bold text-xs flex items-center justify-center gap-1.5 transition-all"
                     >
-                      Set Active
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Open Sub-Library</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
                     </button>
-                  ) : null}
 
-                  {stories.length > 1 && (
-                    <button
-                      onClick={() => {
-                        if (confirm(`Delete story folder "${story.title}" and its entire sub-library?`)) {
-                          onDeleteStory(story.id);
-                        }
-                      }}
-                      className="p-2 rounded-xl bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 transition-colors"
-                      title="Delete Story Folder"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {!isActive ? (
+                      <button
+                        onClick={() => onSetActiveStory(story.id)}
+                        className="py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold transition-colors"
+                        title="Set as Active Story in Studio Dashboard"
+                      >
+                        Set Active
+                      </button>
+                    ) : null}
+
+                    {stories.length > 1 && (
+                      <button
+                        onClick={() => {
+                          if (confirm(`Delete story folder "${story.title}" and its entire sub-library?`)) {
+                            onDeleteStory(story.id);
+                          }
+                        }}
+                        className="p-2 rounded-xl bg-slate-800 hover:bg-rose-950 text-slate-400 hover:text-rose-300 transition-colors"
+                        title="Delete Story Folder"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Folder Chapter Actions: Rewrite All, Batch, History, Export */}
+                  {totalChapters > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/70">
+                      <button
+                        type="button"
+                        onClick={() => handleRewriteAllInFolder(story)}
+                        disabled={!!rewritingFolderId}
+                        className="flex-1 py-1.5 px-2.5 rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 text-[11px] font-bold flex items-center justify-center gap-1 transition-all disabled:opacity-40"
+                        title="Batch rewrite all saved chapters in this folder and save back in-place"
+                      >
+                        {rewritingFolderId === story.id ? (
+                          <>
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            <span>
+                              {folderRewriteProgress?.current}/{folderRewriteProgress?.total}
+                            </span>
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw className="w-3 h-3" />
+                            <span>Rewrite All</span>
+                          </>
+                        )}
+                      </button>
+
+                      {onSendToBatch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const items = (story.history || []).map((ch, idx) => ({
+                              chapterNumber: ch.chapterNumber || idx + 1,
+                              chapterTitle: ch.title,
+                              sourceText: ch.sourceText || ch.outputText,
+                              minWords: ch.minWords || 350,
+                              language: ch.language || 'natural_mix',
+                            }));
+                            onSetActiveStory(story.id);
+                            onSendToBatch(items, true);
+                          }}
+                          className="py-1.5 px-2.5 rounded-lg bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 text-[11px] font-bold flex items-center gap-1 transition-all"
+                          title="Send folder chapters to Background Batch"
+                        >
+                          <Send className="w-3 h-3" />
+                          <span>Batch</span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => onSelectStoryFolder(story, 'history')}
+                        className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                        title="View Saved Chapters History"
+                      >
+                        <History className="w-3 h-3 text-cyan-400" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleExportFolderChapters(story)}
+                        className="py-1.5 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-semibold flex items-center gap-1 transition-colors"
+                        title="Export all saved chapters (.txt)"
+                      >
+                        <Download className="w-3 h-3 text-cyan-400" />
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
             </div>
           );
         })}
+      </div>
+
+      {/* Bottom Action Bar */}
+      <div className="bg-[#0d1322] border border-slate-800 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <span className="text-xs font-mono text-slate-400">
+          Master Library Actions
+        </span>
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {onSendToBatch && (
+            <button
+              type="button"
+              onClick={() => {
+                const active = stories.find(s => s.id === activeStoryId) || stories[0];
+                const items = (active?.history || []).map((ch, idx) => ({
+                  chapterNumber: ch.chapterNumber || idx + 1,
+                  chapterTitle: ch.title,
+                  sourceText: ch.sourceText || ch.outputText,
+                  minWords: ch.minWords || 350,
+                  language: ch.language || 'natural_mix',
+                }));
+                onSendToBatch(items, true);
+              }}
+              disabled={!(stories.find(s => s.id === activeStoryId)?.history || []).length}
+              className="px-3.5 py-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Send Batch</span>
+            </button>
+          )}
+          {onGoToDashboard && (
+            <button
+              type="button"
+              onClick={onGoToDashboard}
+              className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
+            >
+              <span>Next: Studio</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* CREATE STORY FOLDER MODAL */}

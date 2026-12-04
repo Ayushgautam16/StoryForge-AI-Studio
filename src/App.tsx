@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { StoryFolder, AppSettings, ChapterHistory } from './types';
+import { StoryFolder, AppSettings, ChapterHistory, BatchQueueItem, LanguageBlend } from './types';
 import { 
   loadStories, 
   saveStories, 
@@ -34,6 +34,12 @@ export default function App() {
     source: '',
     output: '',
   });
+
+  // Shared Batch Queue lifted to App so any screen can Send to Batch
+  const [batchQueue, setBatchQueue] = useState<BatchQueueItem[]>([]);
+
+  // Chapter loaded from Sub-Library History into Dashboard Studio
+  const [loadedChapter, setLoadedChapter] = useState<(ChapterHistory & { loadToken: number }) | null>(null);
 
   // Modals & Sidebar
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -144,10 +150,47 @@ export default function App() {
     }
   };
 
-  // Navigate to Scan & Audit from Dashboard
+  // Navigate to Scan & Audit from Dashboard or Batch
   const handleNavigateToScanAudit = (source: string, output: string) => {
     setScanAuditData({ source, output });
     setActiveTab('audit');
+  };
+
+  // Send one or more chapters to Background Batch Queue
+  const handleSendToBatch = (
+    items: Array<{
+      chapterNumber?: number;
+      chapterTitle?: string;
+      sourceText: string;
+      minWords?: number;
+      language?: LanguageBlend;
+    }>,
+    navigateToBatch = true
+  ) => {
+    const validItems = items.filter(it => it.sourceText && it.sourceText.trim());
+    if (validItems.length === 0) return;
+
+    setBatchQueue(prev => {
+      const startNum = prev.length > 0 ? Math.max(...prev.map(q => q.chapterNumber)) + 1 : 1;
+      const newQueueItems: BatchQueueItem[] = validItems.map((it, idx) => {
+        const chNum = it.chapterNumber ?? startNum + idx;
+        return {
+          id: `batch-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          chapterNumber: chNum,
+          chapterTitle: it.chapterTitle || `Chapter ${chNum}: ${activeStory.title}`,
+          sourceText: it.sourceText,
+          minWords: it.minWords || 350,
+          language: it.language || 'natural_mix',
+          status: 'queued',
+          progress: 0,
+        };
+      });
+      return [...prev, ...newQueueItems];
+    });
+
+    if (navigateToBatch) {
+      setActiveTab('batch');
+    }
   };
 
   return (
@@ -203,6 +246,8 @@ export default function App() {
             onUpdateStory={handleUpdateStory}
             onOpenSubLibrary={(tab) => handleOpenSubLibrary(activeStory, tab)}
             onNavigateToScanAudit={handleNavigateToScanAudit}
+            onSendToBatch={handleSendToBatch}
+            loadedChapter={loadedChapter}
             customApiKey={settings.geminiApiKey}
           />
         )}
@@ -212,17 +257,21 @@ export default function App() {
           <MasterLibrary
             stories={stories}
             activeStoryId={activeStoryId}
-            onSelectStoryFolder={(story) => handleOpenSubLibrary(story)}
+            onSelectStoryFolder={(story, tab) => handleOpenSubLibrary(story, tab)}
             onSetActiveStory={handleSetActiveStory}
             onCreateNewStory={handleCreateNewStory}
             onDeleteStory={handleDeleteStory}
+            onUpdateStory={handleUpdateStory}
+            onSendToBatch={handleSendToBatch}
+            onGoToDashboard={() => setActiveTab('dashboard')}
+            customApiKey={settings.geminiApiKey}
           />
         )}
 
         {/* SUB-LIBRARY ("LIBRARY INSIDE LIBRARY") */}
         {activeTab === 'sublibrary' && selectedSubLibraryStory && (
           <StorySubLibrary
-            story={selectedSubLibraryStory}
+            story={stories.find(s => s.id === selectedSubLibraryStory.id) || selectedSubLibraryStory}
             onUpdateStory={handleUpdateStory}
             onBackToMasterLibrary={() => {
               setSelectedSubLibraryStory(null);
@@ -231,8 +280,12 @@ export default function App() {
             initialTab={subLibraryInitialTab}
             onLoadChapterIntoDashboard={(chapter: ChapterHistory) => {
               handleSetActiveStory(selectedSubLibraryStory.id);
+              setLoadedChapter({ ...chapter, loadToken: Date.now() });
               setActiveTab('dashboard');
             }}
+            onSendToBatch={handleSendToBatch}
+            onGoToDashboard={() => setActiveTab('dashboard')}
+            customApiKey={settings.geminiApiKey}
           />
         )}
 
@@ -241,6 +294,10 @@ export default function App() {
           <BackgroundBatch
             activeStory={activeStory}
             onUpdateStory={handleUpdateStory}
+            queue={batchQueue}
+            setQueue={setBatchQueue}
+            onOpenHistory={() => handleOpenSubLibrary(activeStory, 'history')}
+            onNavigateToScanAudit={handleNavigateToScanAudit}
             customApiKey={settings.geminiApiKey}
           />
         )}
@@ -251,6 +308,11 @@ export default function App() {
             activeStory={activeStory}
             initialSource={scanAuditData.source}
             initialOutput={scanAuditData.output}
+            onUpdateStory={handleUpdateStory}
+            onOpenHistory={() => handleOpenSubLibrary(activeStory, 'history')}
+            onSendToBatch={handleSendToBatch}
+            onBackToStudio={() => setActiveTab('dashboard')}
+            customApiKey={settings.geminiApiKey}
           />
         )}
 

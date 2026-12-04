@@ -18,10 +18,14 @@ import {
   BookmarkPlus,
   Eye,
   Sliders,
-  AlertCircle
+  AlertCircle,
+  History,
+  RefreshCw,
+  Send
 } from 'lucide-react';
 import { StoryFolder, LanguageBlend, AuditIssue, PipelineState, ChapterHistory } from '../types';
 import { TubeGenPipeline } from './TubeGenPipeline';
+import { downloadTextFile } from '../utils/storyActions';
 
 interface DashboardWorkspaceProps {
   stories: StoryFolder[];
@@ -30,6 +34,17 @@ interface DashboardWorkspaceProps {
   onUpdateStory: (updated: StoryFolder) => void;
   onOpenSubLibrary: (tab?: 'rulebook1' | 'rulebook2' | 'characters' | 'history') => void;
   onNavigateToScanAudit: (source: string, output: string) => void;
+  onSendToBatch?: (
+    items: Array<{
+      chapterNumber?: number;
+      chapterTitle?: string;
+      sourceText: string;
+      minWords?: number;
+      language?: LanguageBlend;
+    }>,
+    navigateToBatch?: boolean
+  ) => void;
+  loadedChapter?: (ChapterHistory & { loadToken: number }) | null;
   customApiKey?: string;
 }
 
@@ -40,6 +55,8 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   onUpdateStory,
   onOpenSubLibrary,
   onNavigateToScanAudit,
+  onSendToBatch,
+  loadedChapter,
   customApiKey,
 }) => {
   // Input State
@@ -55,14 +72,27 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   const [auditIssues, setAuditIssues] = useState<AuditIssue[]>([]);
   const [isCopied, setIsCopied] = useState(false);
   const [isSavedChapter, setIsSavedChapter] = useState(false);
+  const [isSentBatch, setIsSentBatch] = useState(false);
   
   // Error Badge & Navigation State
   const [isErrorDrawerOpen, setIsErrorDrawerOpen] = useState(false);
   const [isChangesDrawerOpen, setIsChangesDrawerOpen] = useState(false);
   const [highlightedIssueId, setHighlightedIssueId] = useState<string | null>(null);
 
-  // Ref to Output textarea / container for scroll-to-jump
+  // Refs for scroll-to-jump and Step navigation
+  const inputTextareaRef = useRef<HTMLTextAreaElement>(null);
   const outputTextareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Sync loaded chapter from Sub-Library History when triggered
+  useEffect(() => {
+    if (loadedChapter) {
+      setInputText(loadedChapter.sourceText || '');
+      setOutputText(loadedChapter.outputText || '');
+      if (loadedChapter.language) setLanguage(loadedChapter.language);
+      if (loadedChapter.minWords) setMinWords(loadedChapter.minWords);
+      if (loadedChapter.changesSummary) setChangesSummary(loadedChapter.changesSummary);
+    }
+  }, [loadedChapter?.loadToken]);
 
   // Pipeline State
   const [pipeline, setPipeline] = useState<PipelineState>({
@@ -86,9 +116,10 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   const wordCountDelta = currentOutputWordCount - minWords;
   const isWordCountCompliant = currentOutputWordCount >= targetMinWords && currentOutputWordCount <= targetMaxWords;
 
-  // Handle Run Novelist Localization Rewrite
-  const handleRunLocalization = async () => {
-    if (!inputText.trim()) return;
+  // Handle Run Novelist Localization Rewrite (rewrites inputText, or falls back to outputText if input is empty)
+  const handleRunLocalization = async (textOverride?: string) => {
+    const sourceToRewrite = (textOverride ?? (inputText.trim() || outputText)).trim();
+    if (!sourceToRewrite) return;
 
     // Reset pipeline & output state
     setPipeline({
@@ -135,7 +166,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          text: inputText,
+          text: sourceToRewrite,
           language,
           minWords,
           storyTitle: activeStory.title,
@@ -337,13 +368,38 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
   };
 
   const handleDownloadOutput = () => {
-    const blob = new Blob([outputText], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${activeStory.title.replace(/\s+/g, '_')}_Localized_${Date.now()}.txt`;
-    a.click();
-    URL.revokeObjectURL(url);
+    downloadTextFile(`${activeStory.title}_Localized_${Date.now()}.txt`, outputText);
+  };
+
+  const handleSendCurrentToBatch = (navigate = true) => {
+    const textToQueue = inputText.trim() || outputText.trim();
+    if (!textToQueue || !onSendToBatch) return;
+    const firstLine = textToQueue.split('\n')[0]?.trim() || '';
+    const chapterTitle = firstLine.length > 0 && firstLine.length <= 60 ? firstLine : `${activeStory.title} Chapter`;
+    onSendToBatch(
+      [
+        {
+          chapterTitle,
+          sourceText: textToQueue,
+          minWords,
+          language,
+        },
+      ],
+      navigate
+    );
+    setIsSentBatch(true);
+    setTimeout(() => setIsSentBatch(false), 2500);
+  };
+
+  const handleNextFromStep1 = () => {
+    if (outputText.trim()) {
+      outputTextareaRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      outputTextareaRef.current?.focus();
+    } else if (inputText.trim() && !pipeline.isProcessing) {
+      handleRunLocalization();
+    } else {
+      inputTextareaRef.current?.focus();
+    }
   };
 
   const handleLoadSample = () => {
@@ -395,7 +451,24 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
       </div>
 
       {/* Top TubeGen Visual Pipeline */}
-      <TubeGenPipeline pipeline={pipeline} />
+      <TubeGenPipeline
+        pipeline={pipeline}
+        onStepClick={(stepId) => {
+          if (stepId === 1) {
+            inputTextareaRef.current?.focus();
+          } else if (stepId === 2) {
+            onOpenSubLibrary('characters');
+          } else if (stepId === 3) {
+            if (!pipeline.isProcessing && inputText.trim()) {
+              handleRunLocalization();
+            }
+          } else if (stepId === 4) {
+            if (outputText.trim()) {
+              onNavigateToScanAudit(inputText, outputText);
+            }
+          }
+        }}
+      />
 
       {/* Main Studio Workspace Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -449,6 +522,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
           {/* Input Textarea with live word count */}
           <div className="relative flex-1 min-h-[280px]">
             <textarea
+              ref={inputTextareaRef}
               value={inputText}
               onChange={(e) => setInputText(e.target.value)}
               placeholder="Paste your original novel chapter, web novel episode, or script here..."
@@ -549,7 +623,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
 
             {/* Run Button */}
             <button
-              onClick={handleRunLocalization}
+              onClick={() => handleRunLocalization()}
               disabled={pipeline.isProcessing || !inputText.trim()}
               className={`w-full py-3.5 px-4 rounded-xl font-bold text-sm tracking-wide transition-all flex items-center justify-center gap-2.5 shadow-lg ${
                 pipeline.isProcessing
@@ -570,6 +644,38 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
                 </>
               )}
             </button>
+
+            {/* Step 1 Bottom Action Bar: Next & Send Batch */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/70">
+              <span className="text-[11px] font-mono text-slate-500">
+                Step 1 Actions:
+              </span>
+              <div className="flex flex-wrap items-center gap-2 ml-auto">
+                {onSendToBatch && (
+                  <button
+                    type="button"
+                    onClick={() => handleSendCurrentToBatch(true)}
+                    disabled={!inputText.trim() && !outputText.trim()}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+                    title="Send this chapter to Background Batch queue"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{isSentBatch ? 'Sent to Batch!' : 'Send Batch'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleNextFromStep1}
+                  disabled={!inputText.trim() && !outputText.trim()}
+                  className="px-4 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all shadow-md shadow-cyan-950/40 disabled:opacity-40"
+                  title="Proceed to Next Step (Rewrite / Output)"
+                >
+                  <span>Next</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -585,7 +691,7 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
               </h3>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 onClick={handleCopyOutput}
                 disabled={!outputText}
@@ -600,10 +706,29 @@ export const DashboardWorkspace: React.FC<DashboardWorkspaceProps> = ({
                 onClick={handleDownloadOutput}
                 disabled={!outputText}
                 className="px-2.5 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors flex items-center gap-1 disabled:opacity-40"
-                title="Download .txt"
+                title="Export .txt"
               >
                 <Download className="w-3 h-3" />
                 <span>Export</span>
+              </button>
+
+              <button
+                onClick={() => onOpenSubLibrary('history')}
+                className="px-2.5 py-1 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors flex items-center gap-1"
+                title="Open Saved Chapters History"
+              >
+                <History className="w-3 h-3 text-cyan-400" />
+                <span>History</span>
+              </button>
+
+              <button
+                onClick={() => handleRunLocalization()}
+                disabled={pipeline.isProcessing || (!inputText.trim() && !outputText.trim())}
+                className="px-2.5 py-1 text-xs rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 transition-colors flex items-center gap-1 disabled:opacity-40"
+                title="Rewrite chapter again with active rules"
+              >
+                <RefreshCw className={`w-3 h-3 ${pipeline.isProcessing ? 'animate-spin' : ''}`} />
+                <span>Rewrite</span>
               </button>
 
               <button
@@ -801,6 +926,70 @@ Click 'Run Master Novelist Rewrite' to trigger the 4-step pipeline..."
                 </div>
               </div>
             )}
+          </div>
+
+          {/* Final Output Bottom Navigation & Quick Action Bar */}
+          <div className="mt-4 pt-3 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleCopyOutput}
+                disabled={!outputText}
+                className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors flex items-center gap-1 disabled:opacity-40"
+              >
+                {isCopied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span>{isCopied ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadOutput}
+                disabled={!outputText}
+                className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors flex items-center gap-1 disabled:opacity-40"
+              >
+                <Download className="w-3 h-3" />
+                <span>Export</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenSubLibrary('history')}
+                className="px-2.5 py-1.5 text-xs rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/80 transition-colors flex items-center gap-1"
+              >
+                <History className="w-3 h-3 text-cyan-400" />
+                <span>History</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleRunLocalization()}
+                disabled={pipeline.isProcessing || (!inputText.trim() && !outputText.trim())}
+                className="px-2.5 py-1.5 text-xs rounded-lg bg-amber-950/70 hover:bg-amber-900/70 text-amber-300 border border-amber-700/50 transition-colors flex items-center gap-1 disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3 h-3 ${pipeline.isProcessing ? 'animate-spin' : ''}`} />
+                <span>Rewrite</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 ml-auto">
+              {onSendToBatch && (
+                <button
+                  type="button"
+                  onClick={() => handleSendCurrentToBatch(true)}
+                  disabled={!inputText.trim() && !outputText.trim()}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-950/70 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-700/60 text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>Send Batch</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigateToScanAudit(inputText, outputText)}
+                disabled={!outputText}
+                className="px-3.5 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-40"
+              >
+                <span>Next: Audit</span>
+                <ArrowRight className="w-3 h-3" />
+              </button>
+            </div>
           </div>
 
         </div>
